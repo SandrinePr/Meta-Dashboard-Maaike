@@ -420,6 +420,52 @@ def create_app() -> FastAPI:
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.get("/api/planning/sunday-fetch")
+    def get_sunday_fetch() -> dict:
+        from maaike.sunday_fetch import schedule_view
+
+        with transaction() as conn:
+            return schedule_view(conn)
+
+    @app.put("/api/planning/sunday-fetch")
+    def put_sunday_fetch(body: dict | None = None) -> dict:
+        from maaike.sunday_fetch import add_extra, save_schedule
+
+        payload = body or {}
+        with transaction() as conn:
+            if payload.get("label"):
+                view = add_extra(
+                    conn,
+                    label=str(payload.get("label") or ""),
+                    weekday=int(payload.get("weekday") or 6),
+                    time_local=str(payload.get("time") or "09:00"),
+                )
+            else:
+                view = save_schedule(
+                    conn,
+                    time_local=str(payload["time"]) if payload.get("time") else None,
+                    paused=payload.get("paused") if "paused" in payload else None,
+                )
+            return view
+
+    @app.post("/api/planning/sunday-fetch/run")
+    def post_sunday_fetch(body: dict | None = None) -> dict:
+        from maaike.sunday_fetch import run_fetch
+        from datetime import datetime
+
+        payload = body or {}
+        moment = None
+        if payload.get("test_clock"):
+            moment = datetime.fromisoformat(str(payload["test_clock"]))
+        with transaction() as conn:
+            return run_fetch(
+                conn,
+                now=moment,
+                block_seconds=int(payload.get("block_seconds") or 3600),
+                page_budget=payload.get("page_budget"),
+                local_pages=payload.get("local_pages"),
+                force=bool(payload.get("force")),
+            )
     @app.post("/api/report-planning/monthly-trend/trigger")
     def trigger_monthly_trend_schedule(request: Request, body: dict | None = None) -> dict:
         """Secured external cron/wake-up endpoint (e.g. GitHub Actions -> Render).

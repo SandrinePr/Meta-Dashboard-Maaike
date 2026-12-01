@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api.js";
-import NextStepBanner from "./components/NextStepBanner.jsx";
-import StartPage from "./pages/StartPage.jsx";
+import ClientPromptsPanel from "./components/ClientPromptsPanel.jsx";
 import { subscribeMetaOauth } from "./oauthBridge.js";
 import ClientsPage from "./pages/ClientsPage.jsx";
 import ClientSetupPage from "./pages/ClientSetupPage.jsx";
@@ -10,6 +9,7 @@ import ReportsAnalysisPage from "./pages/ReportsAnalysisPage.jsx";
 import SettingsHubPage from "./pages/SettingsHubPage.jsx";
 import TechAdminPage from "./pages/TechAdminPage.jsx";
 import SocialPostsPage from "./pages/SocialPostsPage.jsx";
+import StartPage from "./pages/StartPage.jsx";
 import StrategyPage from "./pages/StrategyPage.jsx";
 
 const APP_NAME = "HAMSTER";
@@ -34,13 +34,14 @@ const TITLES = {
   tech_admin: "Technisch beheer",
   client_settings: "Alle klanten",
   client_setup: "Klant inrichten",
+  client_prompts: "Klantprompts",
 };
 
 const DAILY_PAGES = new Set(["social_posts", "results", "reports_analysis"]);
 
 const REPORTS_TABS = new Set(["reports"]);
 const SETTINGS_TABS = new Set(["home", "legend", "prompts", "ai", "planning", "backup"]);
-const TECH_TABS = new Set(["status", "prompts", "planning", "backup", "trial"]);
+const TECH_TABS = new Set(["status", "prompts", "planning", "backup", "trial", "log", "formula"]);
 const SOCIAL_TABS = new Set(["all_posts", "performance"]);
 
 const NAV = [
@@ -49,6 +50,8 @@ const NAV = [
   ["results", "Resultaten"],
   ["comparison", "Concurrenten"],
   ["reports_analysis", "Rapporten"],
+  ["planning", "Planningen"],
+  ["client_prompts", "Klantprompts"],
   ["client_setup", "Klant inrichten"],
   ["client_settings", "Klanten"],
   ["tech_admin", "Technisch beheer"],
@@ -231,7 +234,7 @@ export default function App() {
   });
   const [reportsTab, setReportsTab] = useState("reports");
   const [settingsTab, setSettingsTab] = useState("home");
-  const [techTab, setTechTab] = useState("status");
+  const [techTab, setTechTab] = useState("log");
   const [socialTab, setSocialTab] = useState("all_posts");
   const [strategyTab, setStrategyTab] = useState("specialist");
   const [socialPeriod, setSocialPeriod] = useState("");
@@ -473,8 +476,9 @@ export default function App() {
       openClientSetup(selected);
       return;
     }
-    if (next === "settings") {
-      setSettingsTab("prompts");
+    if (next === "settings" || next === "planning") {
+      setSettingsTab(next === "planning" ? "planning" : "prompts");
+      next = "settings";
     }
     if (next === "results") {
       setSocialTab("performance");
@@ -563,7 +567,20 @@ export default function App() {
     }
   }
 
-  const pageTitle = TITLES[page] || APP_NAME;
+  const MONTHS_NL = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"];
+  const namedPages = {
+    start: "Start",
+    social_posts: "Posts",
+    results: "Resultaten",
+    comparison: "Concurrenten",
+    reports_analysis: "Rapporten",
+  };
+  let pageTitle = TITLES[page] || APP_NAME;
+  if (selected && namedPages[page]) pageTitle = `${namedPages[page]} van ${selected.name}`;
+  if (/^\d{4}-\d{2}$/.test(socialPeriod || "") && ["start", "results", "social_posts"].includes(page)) {
+    const [year, month] = socialPeriod.split("-");
+    pageTitle += ` · ${MONTHS_NL[Number(month) - 1]} ${year}`;
+  }
 
   if (popupReturn) {
     return (
@@ -717,8 +734,9 @@ export default function App() {
 
       <main className="main">
         <section className="panel">
-          <h1 className="rro-page-title">
-            {selected ? `${selected.name} · ${pageTitle}` : pageTitle}
+          <h1 className="page-bar">
+            <span>{pageTitle}</span>
+            {selected && !namedPages[page] ? <span>{selected.name}</span> : null}
           </h1>
           {notice && page !== "social_posts" && page !== "comparison" ? (
             <p className="banner">{notice}</p>
@@ -754,6 +772,7 @@ export default function App() {
                 await syncMeta();                setSocialTab("all_posts");
                 openPage("social_posts");
               }}
+              onOpenPrompts={() => openPage("client_prompts")}
             />
           ) : null}
 
@@ -825,6 +844,14 @@ export default function App() {
               }
             />
           ) : null}
+          {page === "client_prompts" ? (
+            <ClientPromptsPanel
+              client={selected}
+              canEdit={canEdit}
+              onNotice={setNotice}
+              onError={setError}
+            />
+          ) : null}
           {page === "start" && selected ? (
             <section className="stack">
               <StartPage
@@ -834,17 +861,7 @@ export default function App() {
                   setSocialTab("all_posts");
                   openPage("social_posts");
                 }}
-              />
-              <NextStepBanner
-                client={selected}
-                role={role}
-                channelStatus={pageChannelStatus}
-                currentPage="start"
-                onOpenSetup={() => openClientSetup(selected)}
-                onFetchPosts={() => openPage("social_posts")}
-                onOpenResults={() => openPage("results")}
-                onOpenPosts={() => openPage("social_posts")}
-                onOpenReports={() => openPage("reports_analysis")}
+                onMonth={setSocialPeriod}
               />
             </section>
           ) : null}

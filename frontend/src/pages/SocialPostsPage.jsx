@@ -385,7 +385,7 @@ export default function SocialPostsPage({
   const adminDetailsCombined = topAdminDetail || channelStatus?.admin_error_detail || "";
 
   return (
-    <div className="stack">
+    <div className="stack fit-page">
       {/* Status + hoofdactie staan in NextStepBanner; hier alleen fouten/notices. */}
       {!hideTopStatus ? (
         <section

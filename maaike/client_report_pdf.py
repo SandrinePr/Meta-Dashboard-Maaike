@@ -17,6 +17,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     KeepTogether,
     Paragraph,
+    PageBreak,
     SimpleDocTemplate,
     Spacer,
     Table,
@@ -198,203 +199,221 @@ def _metrics_table(rows: list[dict[str, str]], styles: dict[str, ParagraphStyle]
 
 
 def build_client_report_pdf_bytes(presentation: dict[str, Any]) -> bytes:
-    """Render presentation to Dutch PDF (A4). Presentation-only; does not rewrite stored AI body."""
+    """Same layout for preview and download. Skips empty parts."""
     styles = _styles()
+    styles["title"].textColor = colors.white
+    styles["body"].textColor = colors.Color(0.93, 0.94, 0.95)
+    styles["h2"].textColor = colors.white
+    styles["h3"].textColor = colors.white
+    styles["note"].textColor = colors.Color(0.75, 0.78, 0.82)
+    styles["td"].textColor = colors.Color(0.12, 0.16, 0.22)
+    styles["th"].textColor = colors.Color(0.12, 0.16, 0.22)
+    navy = colors.Color(0.10, 0.15, 0.22)
+    card = colors.Color(0.16, 0.21, 0.28)
+    orange = colors.Color(0.72, 0.45, 0.25)
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
         pagesize=A4,
         leftMargin=14 * mm,
         rightMargin=14 * mm,
-        topMargin=12 * mm,
-        bottomMargin=14 * mm,
-        title=str(presentation.get("title") or "Maandrapport"),
-        author="Red Rock Agency — Bruine Beer",
+        topMargin=22 * mm,
+        bottomMargin=16 * mm,
+        title=str(presentation.get("title") or "Rapportage"),
+        author="Red Rock Agency",
     )
     usable = A4[0] - doc.leftMargin - doc.rightMargin
-    story: list[Any] = []
+    client = str(presentation.get("client_name") or "Klant")
+    period = str(presentation.get("period_label_nl") or presentation.get("period_label") or "")
+    month_title = period or str(presentation.get("title") or "Rapportage")
     status = presentation.get("status") or {}
+    story: list[Any] = [PageBreak()]
 
-    story.append(Paragraph("Red Rock Agency · Maandelijks klantrapport", styles["brand"]))
-    story.append(Paragraph(_esc(presentation.get("title") or "Maandrapport"), styles["title"]))
-    story.append(
-        Paragraph(
-            f"Klant: <b>{_esc(presentation.get('client_name'))}</b> · "
-            f"Verslagperiode: {_esc(presentation.get('period_label_nl') or presentation.get('period_label'))} · "
-            f"Vergelijkingsperiode: {_esc(presentation.get('compare_label_nl') or presentation.get('compare_label'))}",
-            styles["meta"],
-        )
-    )
-    if presentation.get("format_pattern_period_nl"):
-        story.append(
-            Paragraph(
-                f"Periode voor formats en terugkerende patronen: {_esc(presentation.get('format_pattern_period_nl'))}",
-                styles["meta"],
+    metrics = [row for row in (presentation.get("headline_metrics") or presentation.get("key_metrics") or []) if str(row.get("value") or "").strip()]
+    if metrics:
+        story.append(Paragraph("OVERZICHT", styles["h2"]))
+        story.append(Paragraph("Kerncijfers", styles["h3"]))
+        cards = []
+        for row in metrics[:6]:
+            cards.append(
+                _box(
+                    Paragraph(f"<b>{_esc(row.get('label'))}</b><br/>{_esc(row.get('value'))}", styles["td"]),
+                    usable / 2 - 4,
+                    colors.Color(0.95, 0.93, 0.89),
+                )
             )
-        )
-    story.append(
-        Paragraph(
-            f"Rapportversie v{_esc(presentation.get('version'))} · "
-            f"Aangemaakt {_esc(presentation.get('created_at') or '—')} · "
-            f"ID #{_esc(presentation.get('report_id'))}",
-            styles["meta"],
-        )
-    )
-    if presentation.get("content_source") == "approved_final":
-        status_line = (
-            f"Status: {status.get('label_pdf_nl') or 'Goedgekeurd'} · "
-            f"{presentation.get('content_source_label_nl') or 'Menselijke eindversie (goedgekeurd)'}"
-        )
-    else:
-        status_line = (
-            f"Status: Draft / {status.get('label_pdf_nl') or status.get('label_nl') or 'Concept'} · "
-            f"niet goedgekeurd"
-        )
-    story.append(_box(Paragraph(_esc(status_line), styles["status"]), usable))
-    story.append(Spacer(1, 4))
+        pairs = [cards[i : i + 2] for i in range(0, len(cards), 2)]
+        for pair in pairs:
+            if len(pair) == 1:
+                pair.append("")
+            story.append(Table([pair], colWidths=[usable / 2, usable / 2]))
+            story.append(Spacer(1, 2 * mm))
 
-    if presentation.get("content_source") == "approved_final":
-        block = [
-            Paragraph("Goedgekeurde eindversie", styles["h2"]),
-            Paragraph(_esc(presentation.get("approved_final_text")), styles["body"]),
-        ]
-        story.append(KeepTogether(block))
+    channels = presentation.get("channel_rows") or []
+    if len(channels) >= 2:
+        story.append(Paragraph("Bereik per kanaal, opgeteld per post", styles["h3"]))
+        max_value = max((float(row.get("value") or 0) for row in channels), default=1) or 1
+        data = []
+        for row in channels:
+            width = max(8, (float(row.get("value") or 0) / max_value) * (usable * 0.45))
+            bar = Table([[""]], colWidths=[width])
+            bar.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), orange), ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+            data.append([Paragraph(_esc(row.get("label")), styles["td"]), bar, Paragraph(_esc(row.get("display")), styles["td"])])
+        chart = Table(data, colWidths=[usable * 0.28, usable * 0.48, usable * 0.24])
+        chart.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.Color(0.95, 0.93, 0.89)), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 4)]))
+        story.append(chart)
+
+    text_parts: list[Any] = []
+    if presentation.get("content_source") == "approved_final" and presentation.get("approved_final_text"):
+        text_parts.append(Paragraph("Goedgekeurde tekst", styles["h2"]))
+        text_parts.append(Paragraph(_esc(presentation.get("approved_final_text")), styles["body"]))
     else:
-        story.append(
-            KeepTogether(
+        bits = []
+        if presentation.get("show_summary") and presentation.get("summary"):
+            bits.append(("Korte samenvatting", presentation.get("summary")))
+        for item in presentation.get("six_answers") or []:
+            value = item.get("text_display") or item.get("text")
+            if str(value or "").strip():
+                bits.append((item.get("label_nl") or "Analyse", value))
+        for item in presentation.get("chapters") or []:
+            value = item.get("text_display") or item.get("text")
+            if str(value or "").strip():
+                bits.append((item.get("label_nl") or "Toelichting", value))
+        if bits:
+            text_parts.append(Paragraph("Zes analysevragen" if presentation.get("six_answers") else "Tekst", styles["h2"]))
+            for label, value in bits:
+                text_parts.append(Paragraph(_esc(label), styles["h3"]))
+                text_parts.append(Paragraph(_esc(value), styles["body"]))
+        status_line = status.get("label_pdf_nl") or status.get("label_nl") or "Concept"
+        if presentation.get("content_source") != "approved_final":
+            text_parts.insert(0, Paragraph(f"Draft · {status_line} · niet goedgekeurd", styles["note"]))
+    if text_parts:
+        story.extend(text_parts)
+
+    posts = presentation.get("pdf_posts") or []
+    if posts:
+        story.append(Paragraph("POSTS", styles["h2"]))
+        header = [Paragraph(label, styles["th"]) for label in ("Datum", "Kanaal", "Post", "Bereik", "Interacties")]
+        data = [header]
+        for post in posts[:12]:
+            data.append([Paragraph(_esc(post.get(key) or "–"), styles["td"]) for key in ("date", "channel", "text", "reach", "interactions")])
+        table = Table(data, colWidths=[usable * 0.16, usable * 0.16, usable * 0.36, usable * 0.16, usable * 0.16], repeatRows=1)
+        table.setStyle(
+            TableStyle(
                 [
-                    Paragraph(
-                        "Dit is een concept-PDF (Draft). Niet goedgekeurd voor de klant.",
-                        styles["note"],
-                    ),
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.Color(0.90, 0.86, 0.78)),
+                    ("BACKGROUND", (0, 1), (-1, -1), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.3, LINE),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
                 ]
             )
         )
-        if presentation.get("show_summary") and presentation.get("summary"):
-            story.append(
-                KeepTogether(
-                    [
-                        Paragraph("Korte samenvatting", styles["h2"]),
-                        Paragraph(_esc(presentation.get("summary")), styles["body"]),
-                    ]
-                )
-            )
+        story.append(table)
 
-        metrics = presentation.get("key_metrics") or []
-        if metrics:
-            story.append(Paragraph("Kerncijfers", styles["h2"]))
-            story.append(_metrics_table(metrics, styles, usable))
+    missing = [str(item) for item in (presentation.get("missing_data") or []) if str(item).strip()]
+    if missing and presentation.get("content_source") != "approved_final":
+        story.append(Paragraph("Ontbrekende gegevens", styles["h3"]))
+        for item in missing[:6]:
+            story.append(Paragraph(f"• {_esc(item)}", styles["note"]))
 
-        if presentation.get("six_answers"):
-            first = True
-            for item in presentation["six_answers"]:
-                parts = []
-                if first:
-                    parts.append(Paragraph("Zes analysevragen", styles["h2"]))
-                    first = False
-                parts.extend(
-                    [
-                        Paragraph(_esc(item.get("label_nl")), styles["h3"]),
-                        Paragraph(
-                            _esc(item.get("text_display") or item.get("text")),
-                            styles["body"],
-                        ),
-                    ]
-                )
-                story.append(KeepTogether(parts))
+    story.append(Spacer(1, 4 * mm))
+    story.append(Paragraph("Persoonlijke feedback en technische details staan niet in deze klant-PDF.", styles["note"]))
 
-        if presentation.get("chapters"):
-            first = True
-            for item in presentation["chapters"]:
-                parts = []
-                if first:
-                    parts.append(Paragraph("Aanvullende hoofdstukken", styles["h2"]))
-                    first = False
-                parts.extend(
-                    [
-                        Paragraph(_esc(item.get("label_nl")), styles["h3"]),
-                        Paragraph(
-                            _esc(item.get("text_display") or item.get("text")),
-                            styles["body"],
-                        ),
-                    ]
-                )
-                story.append(KeepTogether(parts))
-
-        if presentation.get("action_plan"):
-            first = True
-            for item in presentation["action_plan"]:
-                parts = []
-                if first:
-                    parts.append(Paragraph("Actieplan", styles["h2"]))
-                    first = False
-                parts.append(Paragraph(_esc(item.get("label_nl")), styles["h3"]))
-                display_items = item.get("items_display") or item.get("items") or []
-                if display_items:
-                    for entry in display_items:
-                        parts.append(Paragraph(f"• {_esc(entry)}", styles["body"]))
-                elif item.get("text_display") or item.get("text"):
-                    parts.append(
-                        Paragraph(_esc(item.get("text_display") or item.get("text")), styles["body"])
-                    )
-                story.append(KeepTogether(parts))
-
-        # Staff additions that were saved as report text (not personal feedback notes).
-        for item in presentation.get("document_sections") or []:
-            if item.get("group") != "addition":
-                continue
-            story.append(
-                KeepTogether(
-                    [
-                        Paragraph(_esc(item.get("label_nl") or "Aanvulling"), styles["h3"]),
-                        Paragraph(
-                            _esc(item.get("text_display") or item.get("text")),
-                            styles["body"],
-                        ),
-                    ]
-                )
-            )
-
-    # Missing data: short note only on draft PDFs; never personal feedback or tech dumps.
-    if presentation.get("content_source") != "approved_final":
-        missing = presentation.get("missing_data") or []
-        missing_sources = presentation.get("missing_sources") or []
-        if missing or missing_sources:
-            parts = [
-                Paragraph("Ontbrekende gegevens", styles["h2"]),
-                Paragraph(
-                    "Beknopt overzicht. Persoonlijke feedback en technische gegevens staan niet in deze PDF.",
-                    styles["note"],
-                ),
-            ]
-            for item in missing[:8]:
-                parts.append(Paragraph(f"• {_esc(item)}", styles["body"]))
-            for item in missing_sources[:8]:
-                parts.append(Paragraph(f"• {_esc(item)}", styles["body"]))
-            story.append(KeepTogether(parts))
-
-    story.append(
-        Paragraph(
-            "Persoonlijke feedback en technische details staan niet in deze klant-PDF.",
-            styles["note"],
-        )
-    )
-
-    def _footer(canvas, _doc) -> None:
+    def _cover(canvas, _doc) -> None:
         canvas.saveState()
-        page = canvas.getPageNumber()
-        canvas.setFont(_FONT_REG, 8)
-        canvas.setFillColor(MUTED)
-        canvas.drawCentredString(
-            A4[0] / 2,
-            9 * mm,
-            f"Red Rock Agency · {presentation.get('client_name')} · "
-            f"{status.get('label_pdf_nl') or status.get('label_nl')} · pagina {page}",
-        )
+        canvas.setFillColor(navy)
+        canvas.rect(0, 0, A4[0], A4[1], fill=1, stroke=0)
+        canvas.setFillColor(colors.Color(0.22, 0.30, 0.40))
+        path = canvas.beginPath()
+        path.moveTo(0, 90 * mm)
+        path.curveTo(70 * mm, 130 * mm, 120 * mm, 40 * mm, A4[0], 80 * mm)
+        path.lineTo(A4[0], 0)
+        path.lineTo(0, 0)
+        path.close()
+        canvas.drawPath(path, fill=1, stroke=0)
+        canvas.setFillColor(colors.white)
+        canvas.setFont(_FONT_BOLD, 28)
+        canvas.drawString(18 * mm, A4[1] - 42 * mm, "Rapportage")
+        canvas.setFont(_FONT_REG, 18)
+        canvas.drawString(18 * mm, A4[1] - 54 * mm, month_title[:48])
+        canvas.setFont(_FONT_REG, 11)
+        canvas.drawString(18 * mm, A4[1] - 78 * mm, client[:48])
+        canvas.setFillColor(colors.Color(0.93, 0.94, 0.96))
+        canvas.setFont(_FONT_BOLD, 16)
+        canvas.drawCentredString(A4[0] / 2, 18 * mm, "RED ROCK")
         canvas.restoreState()
 
-    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    def _page(canvas, _doc) -> None:
+        canvas.saveState()
+        canvas.setFillColor(navy)
+        canvas.rect(0, 0, A4[0], A4[1], fill=1, stroke=0)
+        canvas.setFillColor(colors.white)
+        canvas.setFont(_FONT_BOLD, 8)
+        canvas.drawString(14 * mm, A4[1] - 10 * mm, "RED ROCK")
+        canvas.setFont(_FONT_REG, 8)
+        canvas.drawCentredString(A4[0] / 2, A4[1] - 10 * mm, "KLANT RAPPORT")
+        canvas.drawRightString(A4[0] - 14 * mm, A4[1] - 10 * mm, client[:28])
+        canvas.setFont(_FONT_BOLD, 9)
+        canvas.drawCentredString(A4[0] / 2, 8 * mm, "RED ROCK")
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=_cover, onLaterPages=_page)
     return buffer.getvalue()
+
+
+def _num(value: Any) -> str:
+    if value is None or value == "":
+        return "–"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "–"
+    if number.is_integer():
+        return str(int(number))
+    return f"{number:.1f}"
+
+
+def _pdf_posts(snapshot: dict[str, Any]) -> list[dict[str, str]]:
+    rows = []
+    for post in snapshot.get("posts") or []:
+        if not isinstance(post, dict):
+            continue
+        numbers = []
+        for key in ("likes", "comments", "shares", "saves"):
+            raw = post.get(key)
+            if raw is None or raw == "":
+                continue
+            try:
+                numbers.append(float(raw))
+            except (TypeError, ValueError):
+                continue
+        text = str(post.get("caption") or post.get("text") or "").replace("\n", " ").strip()
+        rows.append(
+            {
+                "date": str(post.get("published_at") or "")[:10] or "–",
+                "channel": str(post.get("platform_label") or post.get("platform") or "–"),
+                "text": text[:90] or "–",
+                "reach": _num(post.get("reach")),
+                "interactions": _num(sum(numbers) if numbers else None),
+            }
+        )
+    return rows
+
+
+def _channel_rows(posts: list[dict[str, str]]) -> list[dict[str, Any]]:
+    grouped: dict[str, list[float]] = {}
+    for post in posts:
+        if post.get("reach") in (None, "", "–"):
+            continue
+        grouped.setdefault(post.get("channel") or "–", []).append(float(post["reach"]))
+    rows = []
+    for label, values in grouped.items():
+        total = sum(values)
+        rows.append({"label": label, "value": total, "display": f"{int(total) if total.is_integer() else total} bereikte accounts"})
+    return rows
 
 
 def render_client_report_pdf(
@@ -416,6 +435,8 @@ def render_client_report_pdf(
             report.get("error_text") or "Geen leesbare concepttekst beschikbaar voor dit rapport."
         )
         presentation["show_summary"] = True
+    presentation["pdf_posts"] = _pdf_posts(report.get("input_snapshot") or {})
+    presentation["channel_rows"] = _channel_rows(presentation["pdf_posts"])
     pdf = build_client_report_pdf_bytes(presentation)
     return pdf, presentation
 

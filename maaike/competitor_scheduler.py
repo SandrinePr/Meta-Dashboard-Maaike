@@ -399,6 +399,20 @@ def start_competitor_scheduler() -> None:
             max_instances=1,
             coalesce=True,
         )
+        def _sunday_tick():
+            from maaike.db import transaction
+            from maaike.sunday_fetch import maybe_due
+            with transaction() as conn:
+                maybe_due(conn)
+
+        scheduler.add_job(
+            _sunday_tick,
+            CronTrigger(minute=5, timezone=AMSTERDAM),
+            id="maaike_sunday_fetch",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
         scheduler.start()
         _scheduler = scheduler
         _started = True

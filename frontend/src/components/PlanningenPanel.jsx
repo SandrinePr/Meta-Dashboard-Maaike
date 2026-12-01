@@ -28,6 +28,11 @@ export default function PlanningenPanel({ client }) {
   const [posts, setPosts] = useState(null);
   const [competitors, setCompetitors] = useState(null);
   const [trend, setTrend] = useState(null);
+  const [sunday, setSunday] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [timeDraft, setTimeDraft] = useState("09:00");
+  const [extraLabel, setExtraLabel] = useState("");
+  const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -39,11 +44,14 @@ export default function PlanningenPanel({ client }) {
     let cancelled = false;
     setError("");
     Promise.all([
+      api("/api/planning/sunday-fetch").catch(() => null),
       api(`/api/clients/${client.id}/logs/weekly-plan`).catch(() => null),
       api(`/api/clients/${client.id}/comparison/schedule`).catch(() => null),
       api("/api/report-planning/monthly-trend").catch(() => null),
-    ]).then(([postPlan, compPlan, trendPlan]) => {
+    ]).then(([sundayPlan, postPlan, compPlan, trendPlan]) => {
       if (cancelled) return;
+      setSunday(sundayPlan);
+      if (sundayPlan?.time) setTimeDraft(sundayPlan.time);
       setPosts(postPlan?.weekly_plan || postPlan || null);
       setCompetitors(compPlan?.weekly_plan || compPlan || null);
       setTrend(trendPlan);
@@ -97,6 +105,55 @@ export default function PlanningenPanel({ client }) {
   return (
     <section className="card stack" aria-label="Planningen">
       <h3 style={{ marginTop: 0 }}>Planningen</h3>
+      <article className="card stack" style={{ margin: 0 }}>
+        <div className="row-actions wrap" style={{ justifyContent: "space-between" }}>
+          <strong>{sunday?.label || "Elke zondag ophalen"}</strong>
+          <span>{editing ? (
+            <input type="time" value={timeDraft} onChange={(event) => setTimeDraft(event.target.value)} />
+          ) : (
+            sunday?.time || "09:00"
+          )} · {sunday?.next_run || "zondag 09:00"}</span>
+        </div>
+        <p className="hint" style={{ margin: 0 }}>{sunday?.message || "Nog nooit opgehaald"}{sunday?.source ? ` · bron: ${sunday.source}` : ""}</p>
+        <div className="row-actions wrap">
+          <button className="primary" type="button" disabled={busy === "run"} onClick={async () => {
+            setBusy("run");
+            try {
+              const result = await api("/api/planning/sunday-fetch/run", { method: "POST", body: { force: true } });
+              setSunday(result);
+            } catch (exc) {
+              setError(exc.message || "Ophalen is niet gelukt.");
+            } finally {
+              setBusy("");
+            }
+          }}>{busy === "run" ? "Bezig…" : "Nu ophalen"}</button>
+          <button className="secondary" type="button" onClick={async () => {
+            if (!editing) {
+              setEditing(true);
+              return;
+            }
+            const result = await api("/api/planning/sunday-fetch", { method: "PUT", body: { time: timeDraft } });
+            setSunday(result);
+            setEditing(false);
+          }}>{editing ? "Bewaar tijd" : "Wijzigen"}</button>
+          <button className="secondary" type="button" onClick={async () => {
+            const result = await api("/api/planning/sunday-fetch", { method: "PUT", body: { paused: !sunday?.paused } });
+            setSunday(result);
+          }}>{sunday?.paused ? "Hervatten" : "Pauzeren"}</button>
+        </div>
+        <div className="row-actions wrap">
+          <input value={extraLabel} placeholder="Eigen planning" onChange={(event) => setExtraLabel(event.target.value)} />
+          <button className="secondary" type="button" onClick={async () => {
+            if (!extraLabel.trim()) return;
+            const result = await api("/api/planning/sunday-fetch", { method: "PUT", body: { label: extraLabel, weekday: 6, time: "09:00" } });
+            setSunday(result);
+            setExtraLabel("");
+          }}>Zelf een planning toevoegen</button>
+        </div>
+        {(sunday?.extras || []).map((item) => (
+          <p key={item.id} className="hint" style={{ margin: 0 }}>{item.label} · {item.time_local}</p>
+        ))}
+      </article>
       <p className="hint">
         Drie planningen voor {client?.name || "deze klant"}. Klap een onderdeel open. De volgorde
         blijft bewaard na verversen.

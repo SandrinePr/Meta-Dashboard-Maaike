@@ -208,7 +208,10 @@ export default function PostsPage({
     onClearFocus?.();
   }, [focusPostId, focusSeq, overview]);
 
-  const totalPosts = overview?.posts?.length || 0;
+  const totalPosts = (overview?.posts || []).filter((post) => {
+    const label = String(post.cells?.Platform || post.platform_label || post.platform || "");
+    return !label.toLowerCase().includes("linkedin");
+  }).length;
 
   const platformAvailability = useMemo(() => {
     if (!overview?.posts?.length) return [];
@@ -235,7 +238,7 @@ export default function PostsPage({
         return ia - ib;
       }
       return a[0].localeCompare(b[0]);
-    });
+    }).filter(([label]) => !String(label).toLowerCase().includes("linkedin"));
   }, [overview]);
 
   const filtersActive = Boolean(
@@ -272,6 +275,7 @@ export default function PostsPage({
         if (!hay.includes(q)) return false;
       }
       const platformText = String(cells.Platform || post.platform_label || post.platform || "");
+      if (platformText.toLowerCase().includes("linkedin")) return false;
       if (filters.platform && !platformText.toLowerCase().includes(filters.platform.toLowerCase())) {
         return false;
       }
@@ -427,7 +431,7 @@ export default function PostsPage({
   const unsetText = dutchUnsetLabel(overview.unset_label);
 
   return (
-    <div className="stack posts-page">
+    <div className="stack posts-page fit-page">
       {/* Uitleg bij Alle berichten voor Jet of Mo (punt 18) */}
       <section className="card stack" style={{ gap: "0.65rem" }}>
         <div
@@ -465,17 +469,6 @@ export default function PostsPage({
             {fetchNotice ? <p className="hint" style={{ margin: 0 }}>{fetchNotice}</p> : null}
           </div>
         ) : null}
-
-        <p style={{ margin: 0 }}>
-          <strong>Totaal posts van {client.name}:</strong> {totalPosts}
-          {platformAvailability.length ? (
-            <>
-              {" "}
-              · <strong>Per kanaal:</strong>{" "}
-              {platformAvailability.map(([label, count]) => `${label}: ${count}`).join(" · ")}
-            </>
-          ) : null}
-        </p>
       </section>
 
       {showImportExportButton && importExportOpen ? (
@@ -572,7 +565,8 @@ export default function PostsPage({
             <div className="filter-chips" aria-label="Kanaal">
               {[
                 ["", "Alle"],
-                ...platformAvailability.map(([label]) => [label, label]),
+                ["Instagram", "Instagram"],
+                ["Facebook", "Facebook"],
               ].map(([value, label]) => (
                 <button
                   key={label}
@@ -627,31 +621,7 @@ export default function PostsPage({
           </form>
           <div className="filters-row">
             <label>
-              Kanaal
-              <input
-                value={filters.platform}
-                onChange={(e) => setFilters({ ...filters, platform: e.target.value })}
-                placeholder="Instagram, Facebook, LinkedIn…"
-              />
-            </label>
-            <label>
-              Contentformat
-              <input
-                value={filters.format}
-                onChange={(e) => setFilters({ ...filters, format: e.target.value })}
-                placeholder="bijv. Reel of Carrousel"
-              />
-            </label>
-            <label>
-              Contentpijler
-              <input
-                value={filters.pillar}
-                onChange={(e) => setFilters({ ...filters, pillar: e.target.value })}
-                placeholder="bijv. Inspiratie of Kennis"
-              />
-            </label>
-            <label>
-              Controlestatus
+              Controle
               <select
                 value={filters.missing}
                 onChange={(e) => setFilters({ ...filters, missing: e.target.value })}
@@ -710,20 +680,6 @@ export default function PostsPage({
           ) : (
             <p className="hint">Filters zijn ingeklapt. Tik op ‘Toon filters’ om te zoeken.</p>
           )}
-          <p className="hint" style={{ margin: 0 }}>
-            {filtersActive ? (
-              <>
-                <strong> Zichtbaar:</strong> {filteredPosts.length} van {totalPosts} berichten voor{" "}
-                {client.name}
-              </>
-            ) : (
-              <>
-                Alle <strong>{totalPosts}</strong> berichten van {client.name} staan in beeld
-              </>
-            )}
-            {filters.q ? ` · zoekwoord “${filters.q}”` : ""}
-            {contentMatchNote ? ` · ${contentMatchNote}` : ""}.
-          </p>
         </section>
       ) : null}
 
@@ -769,7 +725,7 @@ export default function PostsPage({
           )}
         </section>
       ) : filteredPosts.length > 0 ? (
-        <div className="table-wrap">
+        <div className="table-wrap fit-scroll">
           <table>
             <thead>
               <tr>
@@ -781,7 +737,7 @@ export default function PostsPage({
                 <th>Hook</th>
                 <th>Bereik</th>
                 <th>Interacties</th>
-                <th></th>
+                <th className="col-action"></th>
               </tr>
             </thead>
             <tbody>
@@ -802,7 +758,7 @@ export default function PostsPage({
                     <td>{post.hook || cells.Hook || "—"}</td>
                     <td>{metricText(metricValue(post, "reach"))}</td>
                     <td>{interactions.length ? interactions.reduce((sum, value) => sum + value, 0) : "—"}</td>
-                    <td>
+                    <td className="col-action">
                       <button
                         className="linkish"
                         type="button"
@@ -837,24 +793,6 @@ export default function PostsPage({
           </div>
         </section>
       )}
-
-      {/* Technische en beheeropties alleen open te klappen voor beheer (punt 17) */}
-      <details className="card">
-        <summary style={{ cursor: "pointer", fontWeight: 600 }}>
-          Beheer &amp; technische controle        </summary>
-        <div className="stack" style={{ marginTop: "0.85rem" }}>
-          <RatingSettingsPanel
-            client={client}
-            summary={overview.rating_settings}
-            onSaved={async () => {
-              await reload();
-              setNotice("Beoordelingsformule bijgewerkt.");
-            }}
-            onError={setError}
-          />
-          <ActivityPanel client={client} />
-        </div>
-      </details>
 
       {showAdd ? (
         <AddPostModal
@@ -997,7 +935,7 @@ function ContentMatchSearch({ client, onMatch, onClear, active }) {
   );
 }
 
-function ActivityPanel({ client }) {
+export function ActivityPanel({ client }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [filters, setFilters] = useState({
@@ -1610,8 +1548,8 @@ function Editor({ column, draft, formats, pillars, hooks = [], unsetLabel, listI
   );
 }
 
-function RatingSettingsPanel({ client, summary, onSaved, onError }) {
-  const [open, setOpen] = useState(false);
+export function RatingSettingsPanel({ client, summary, onSaved, onError, startOpen = false }) {
+  const [open, setOpen] = useState(startOpen);
   const [settings, setSettings] = useState(null);
   const [busy, setBusy] = useState(false);
 

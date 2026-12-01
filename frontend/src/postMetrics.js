@@ -48,6 +48,19 @@ export function postInteractions(post) {
   return parts.reduce((sum, value) => sum + (value || 0), 0);
 }
 
+export function interactionPhrase(values) {
+  if (!values.length) return "– interacties";
+  const sum = values.reduce((total, value) => total + value, 0);
+  return `${formatCount(sum)} interacties`;
+}
+
+export function reachPhrase(values) {
+  if (!values.length) return "– bereikte accounts";
+  const sum = values.reduce((total, value) => total + value, 0);
+  const text = `${formatCount(sum)} bereikte accounts`;
+  return values.length > 1 ? `${text}, opgeteld per post` : text;
+}
+
 export function formatCount(value) {
   if (value == null || Number.isNaN(value)) return "–";
   return Number(value).toLocaleString("nl-NL", { maximumFractionDigits: 1 });

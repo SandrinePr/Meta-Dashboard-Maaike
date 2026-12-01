@@ -521,70 +521,23 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
               Concurrenten ({state.competitors.length} van 10)
             </h3>
           </div>
-          {canEdit && !adding ? (
-            <button
-              className="primary"
-              type="button"
-              disabled={state.competitors.length >= 10 || Boolean(busy)}
-              onClick={() => {
-                setError("");
-                setAdding(true);
-              }}
-            >
-              Concurrent toevoegen
-            </button>
-          ) : null}
-        </div>
-
-        {adding ? (
-          <form
-            onSubmit={addCompetitor}
-            className="stack"
-            style={{
-              padding: "0.85rem",
-              borderRadius: "8px",
-              background: "rgba(255, 255, 255, 0.04)",
-              border: "1px solid rgba(255, 255, 255, 0.14)",
-              gap: "0.65rem",
-            }}
-          >
-            <div className="row-actions wrap" style={{ alignItems: "flex-end", gap: "0.75rem" }}>
-              <label style={{ flex: "1 1 260px" }}>
-                Instagram-account van concurrent (voorbeeld: @gebruikersnaam)
+          {canEdit ? (
+            <form onSubmit={addCompetitor} className="row-actions wrap" style={{ alignItems: "end" }}>
+              <label style={{ flex: "1 1 220px" }}>
+                Instagramnaam
                 <input
                   value={competitorInput}
                   onChange={(e) => setCompetitorInput(e.target.value)}
-                  placeholder="@gebruikersnaam"
-                  autoFocus
+                  placeholder="@accountnaam"
                 />
               </label>
-              <button className="primary" type="submit" disabled={busy === "add"}>
-                {busy === "add" ? "Bezig met toevoegen…" : "Concurrent toevoegen"}
+              <button className="primary" type="submit" disabled={busy === "add" || state.competitors.length >= 10}>
+                {busy === "add" ? "Bezig…" : "Toevoegen"}
               </button>
-              <button
-                className="secondary"
-                type="button"
-                disabled={busy === "add"}
-                onClick={() => {
-                  setAdding(false);
-                  setCompetitorInput("");
-                }}
-              >
-                Annuleren
-              </button>
-            </div>
-            <p className="hint" style={{ margin: 0 }}>
-              Vul een openbaar zakelijk Instagram-account in, bijvoorbeeld <strong>@gebruikersnaam</strong>.
-            </p>
-          </form>
-        ) : null}
-
-        {!state.competitors.length ? (
-          <p className="hint" style={{ margin: 0 }}>
-            Er zijn nog geen concurrenten toegevoegd voor <strong>{client.name}</strong>. Klik op{" "}
-            <strong>Concurrent toevoegen</strong> en vul bijvoorbeeld <strong>@gebruikersnaam</strong> in.
-          </p>
-        ) : (
+            </form>
+          ) : null}
+        </div>
+        {state.competitors.length ? (
           <div className="report-list stack">
             {state.competitors.map((name) => {
               const row = competitorRows.find((r) => r.username === name) || {};
@@ -707,7 +660,7 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
               );
             })}
           </div>
-        )}
+        ) : null}
       </section>
 
       {/* Punt 25: Begrijpelijke wekelijkse controle (behoudt bestaande planning & automatische uurlijkse uitvoering) */}
@@ -782,7 +735,7 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
         ) : null}
       </section>
 
-      {/* Periodekeuze & vergelijkingstabellen */}
+      {state.competitors.length ? (
       <section className="card stack" aria-label="Vergelijkingscijfers">
         <div
           className="row-actions wrap"
@@ -873,6 +826,7 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
           />
         </div>
 
+        {false && (
         <div className="table-wrap">
           <table>
             <thead>
@@ -904,10 +858,13 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
             </tbody>
           </table>
         </div>
+        )}
       </section>
+      ) : null}
 
+      {state.competitors.length && (state.content_rows || []).some((row) => row.has_fetched_data) ? (
       <section className="card stack">
-        <h3 style={{ marginTop: 0 }}>Contentmix in gekozen periode</h3>
+        <h3 style={{ marginTop: 0 }}>Contentmix</h3>
         <div className="table-wrap">
           <table>
             <thead>
@@ -935,7 +892,9 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
           </table>
         </div>
       </section>
+      ) : null}
 
+      {(state.growth_rows || []).some((row) => row.followers_start != null && row.followers_end != null) ? (
       <section className="card stack">
         <h3 style={{ marginTop: 0 }}>Volgersgroei</h3>
         <div className="table-wrap">
@@ -967,6 +926,7 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
           </table>
         </div>
       </section>
+      ) : null}
 
       {/* Punt 22: Bevestigingsdialoog bij verwijderen concurrent */}
       {pendingDelete ? (

@@ -159,7 +159,7 @@ function groupSavedReports(reports) {
     });
 }
 
-async function downloadReportPdf(clientId, reportId, { setBusy, setError, setNotice }) {
+async function downloadReportPdf(clientId, reportId, { setBusy, setError, setNotice, preview = false }) {
   setBusy(true);
   setError("");
   try {
@@ -182,6 +182,11 @@ async function downloadReportPdf(clientId, reportId, { setBusy, setError, setNot
     const match = /filename="([^"]+)"/i.exec(disposition);
     const filename = match?.[1] || `klantrapport-${reportId}.pdf`;
     const url = URL.createObjectURL(blob);
+    if (preview) {
+      window.open(url, "_blank", "noopener");
+      setNotice(`PDF geopend voor rapport #${reportId}.`);
+      return;
+    }
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = filename;
@@ -204,6 +209,188 @@ const MOCK_SCENARIOS = [
   { value: "insufficient_budget", label: "Budgetlimiet bereikt" },
   { value: "generation_failed", label: "Generatie mislukt" },
 ];
+
+function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpenSetup }) {
+  const now = new Date();
+  const [mode, setMode] = useState("client");
+  const [cursor, setCursor] = useState({ year: now.getFullYear(), month: now.getMonth() + 1 });
+  const [inspect, setInspect] = useState(null);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  function shift(delta) {
+    const date = new Date(cursor.year, cursor.month - 1 + delta, 1);
+    setCursor({ year: date.getFullYear(), month: date.getMonth() + 1 });
+    setSourcesOpen(false);
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    setError("");
+    const qs = new URLSearchParams({
+      period_year: String(cursor.year),
+      period_month: String(cursor.month),
+    });
+    api(`/api/clients/${client.id}/reports/client/inspect?${qs}`)
+      .then((payload) => {
+        if (!cancelled) setInspect(payload);
+      })
+      .catch((exc) => {
+        if (!cancelled) setError(exc.message || "De rapportstatus kon niet worden geladen.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client.id, cursor.year, cursor.month]);
+
+  const monthTitle = `${MONTHS_NL[cursor.month]} ${cursor.year}`.replace(/^./, (ch) => ch.toUpperCase());
+  const clientPeriod = inspect?.period?.label_nl || "";
+  const type = mode === "trend" ? "trend" : "client";
+  const reportName = mode === "trend"
+    ? `Algemeen trendrapport – ${monthTitle}`
+    : `${client.name} – Klantrapport ${monthTitle}`;
+  const period = mode === "trend" ? monthTitle : clientPeriod;
+  const current = (reports || [])
+    .filter(
+      (item) =>
+        item.report_type === type &&
+        Number(item.period_year) === cursor.year &&
+        Number(item.period_month) === cursor.month,
+    )
+    .sort((a, b) => b.id - a.id)[0];
+  const badge = current ? resolveReportBadge(current) : null;
+  const missing = mode === "client"
+    ? (inspect?.sources_overview?.sources || []).filter((src) => src.required && !src.ready)
+    : [];
+  const firstMissing = missing[0];
+  const missingKey = firstMissing?.id || firstMissing?.key || "";
+
+  let status = "Klaar om te starten";
+  let action = mode === "trend" ? "Maak trendrapport" : "Maak klantrapport";
+  let kind = "start";
+  if (badge?.code === "approved" || current?.is_approved) {
+    status = "Goedgekeurd";
+    action = "Download PDF";
+    kind = "approved";
+  } else if (current) {
+    status = "Concept";
+    action = "Bewerk rapport";
+    kind = "edit";
+  } else if (mode === "client" && firstMissing) {
+    status = missingKey === "trend"
+      ? `Het trendrapport van ${MONTHS_NL[cursor.month]} ontbreekt`
+      : `${firstMissing.label || "Verplichte bron"} ontbreekt`;
+    action = missingKey === "trend" ? "Maak trendrapport" : firstMissing.cta_label || "Naar klant";
+    kind = "missing";
+  }
+
+  async function act() {
+    if (kind === "approved") {
+      onDownload(current.id);
+      return;
+    }
+    if (kind === "edit") {
+      onOpenReport(current.id);
+      return;
+    }
+    if (kind === "missing" && missingKey === "trend") {
+      setMode("trend");
+      return;
+    }
+    if (kind === "missing") {
+      onOpenSetup?.();
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      if (mode === "trend") {
+        const sim = await api("/api/report-planning/monthly-trend/simulate", {
+          method: "POST",
+          body: { year: cursor.year, month: cursor.month, simulate_without_paid_ai: true },
+        });
+        if (sim.report_id) onOpenReport(sim.report_id);
+      } else {
+        const prep = await api(`/api/clients/${client.id}/reports/client/prepare`, {
+          method: "POST",
+          body: {
+            period_year: cursor.year,
+            period_month: cursor.month,
+            title: `${client.name} – ${monthTitle}`,
+          },
+        });
+        const id = prep?.report?.id || prep?.report_id;
+        await api(`/api/clients/${client.id}/reports/${id}/mock`, {
+          method: "POST",
+          body: { scenario: "success_with_sources" },
+        });
+        onOpenReport(id);
+      }
+    } catch (exc) {
+      setError(exc.message || "Het rapport kon niet worden gestart.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fit-page report-home">
+      <h2 style={{ margin: 0 }}>{reportName}</h2>
+      <div className="filter-chips" role="tablist" aria-label="Rapportsoort">
+        <button type="button" className={mode === "client" ? "chip is-on" : "chip"} onClick={() => setMode("client")}>
+          Klantrapport
+        </button>
+        <button type="button" className={mode === "trend" ? "chip is-on" : "chip"} onClick={() => setMode("trend")}>
+          Algemeen trendrapport
+        </button>
+      </div>
+      <div className="month-switch">
+        <button type="button" className="secondary" onClick={() => shift(-1)} aria-label="Vorige maand">‹</button>
+        <strong>{monthTitle}</strong>
+        <button type="button" className="secondary" onClick={() => shift(1)} aria-label="Volgende maand">›</button>
+      </div>
+      {period ? <p className="hint">{period}</p> : null}
+      {error ? <p className="banner error">{error}</p> : null}
+      <div className="report-status-row">
+        <div>
+          <strong>{status}</strong>
+          {mode === "client" ? (
+            <button className="linkish" type="button" onClick={() => setSourcesOpen((open) => !open)}>
+              Bekijk bronnen
+            </button>
+          ) : (
+            <span className="hint">Geldt voor alle klanten</span>
+          )}
+        </div>
+        <button className="primary" type="button" disabled={!canEdit || busy || (mode === "client" && !inspect)} onClick={act}>
+          {busy ? "Bezig…" : action}
+        </button>
+      </div>
+      {kind === "edit" && current?.title ? <p className="hint">{displayReportTitle(current, client.name)}</p> : null}
+      {sourcesOpen && mode === "client" ? (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Bron</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(inspect?.sources_overview?.sources || []).map((src) => (
+                <tr key={src.id || src.key || src.label}>
+                  <td>{src.label}</td>
+                  <td>{src.ready ? "Klaar" : "Ontbreekt"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export default function ReportsPage({
   client,
@@ -289,7 +476,7 @@ export default function ReportsPage({
     setDetail(null);
     setSelectedId(null);
     setPreview(null);
-    setShowBuilder(true);
+    setShowBuilder(false);
     reloadList()
       .then(async (payload) => {
         let savedId = null;
@@ -383,7 +570,7 @@ export default function ReportsPage({
   }
 
   return (
-    <div className="stack reports-page">
+    <div className="stack reports-page fit-page">
       {error ? <p className="banner error">{error}</p> : null}
       {notice ? <p className="banner">{notice}</p> : null}
 
@@ -419,8 +606,15 @@ export default function ReportsPage({
 
       {!detail && !selectedId ? (
         <>
-          {/* Overzicht bovenaan: welk rapport, welke gegevens, wat je zelf doet */}
-          <section className="card stack">
+          <ReportHome
+            client={client}
+            reports={allReports}
+            canEdit={canEdit}
+            onOpenReport={(id) => openReport(id)}
+            onDownload={(id) => downloadReportPdf(client.id, id, { setBusy, setError, setNotice })}
+            onOpenSetup={onOpenStrategy}
+          />
+          <div className="reports-archive">
             <div className="search-form-header">
               <div>
                 <h3 style={{ margin: 0 }}>Volgende stap</h3>
@@ -457,7 +651,6 @@ export default function ReportsPage({
                   : `Er staan ${awaitingReviewCount} rapporten klaar om goed te keuren.`}
               </p>
             ) : null}
-          </section>
 
           {showBuilder ? (
             <NewAnalysisWizard
@@ -608,6 +801,7 @@ export default function ReportsPage({
               </div>
             )}
           </section>
+          </div>
         </>
       ) : null}
     </div>
@@ -2052,6 +2246,7 @@ function ReportDetail({
               </button>
             ) : null}
             {isClient ? (
+              <>
               <button
                 className={canReview && !review.is_approved ? "secondary" : "primary"}
                 type="button"
@@ -2062,6 +2257,17 @@ function ReportDetail({
               >
                 PDF downloaden
               </button>
+              <button
+                className="secondary"
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  downloadReportPdf(clientId, report.id, { setBusy, setError, setNotice, preview: true })
+                }
+              >
+                Bekijk PDF
+              </button>
+              </>
             ) : null}
             <button className="secondary" type="button" onClick={tryClose}>
               Terug naar alle rapporten

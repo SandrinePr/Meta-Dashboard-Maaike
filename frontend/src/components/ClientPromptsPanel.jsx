@@ -1,52 +1,38 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
 
-/** Strategy answer keys that act as this client's AI prompt context. */
-export const CLIENT_PROMPT_KEYS = [
-  "tone_of_voice",
-  "bedrijfsomschrijving",
-  "onderscheidend_vermogen",
-  "gewenste_socialresultaten",
-  "platforms",
-];
-
-const CLIENT_PROMPT_KEY_SET = new Set(CLIENT_PROMPT_KEYS);
+/** Field the local post-feedback request reads for this client. */
+export const FEEDBACK_PROMPT_KEY = "feedback_post_instruction";
 
 function dutchSaveError(exc) {
   const raw = String(exc?.message || exc || "").trim();
-  if (!raw) return "Opslaan lukte niet";
-  if (/failed to fetch|networkerror|load failed/i.test(raw)) return "Opslaan lukte niet";
-  return raw || "Opslaan lukte niet";
+  if (!raw || /failed to fetch|networkerror|load failed/i.test(raw)) return "Opslaan lukte niet";
+  return raw;
 }
 
 /**
- * Same klantprompts fields/storage as Klant inrichten → Klantprompts.
+ * Editable feedback prompt for the selected client.
+ * Stored in the same strategy start_answers field the feedback request uses.
  */
-export default function ClientPromptsPanel({
-  client,
-  canEdit = true,
-  onNotice,
-  onError,
-}) {
-  const [questions, setQuestions] = useState([]);
-  const [answers, setAnswers] = useState({});
-  const [missing, setMissing] = useState([]);
+export default function ClientPromptsPanel({ client, canEdit = true, onError }) {
+  const [value, setValue] = useState("");
   const [loading, setLoading] = useState(false);
+  const [ready, setReady] = useState(false);
   const [saveStatus, setSaveStatus] = useState("idle");
-  const answersRef = useRef({});
-  const timerRef = useRef(null);
+  const storedRef = useRef("");
   const clientId = client?.id;
 
   const load = useCallback(async () => {
     if (!clientId) return;
     setLoading(true);
+    setReady(false);
+    setSaveStatus("idle");
     try {
       const payload = await api(`/api/clients/${clientId}/strategy`);
-      const nextAnswers = { ...(payload.start_answers || {}) };
-      answersRef.current = nextAnswers;
-      setAnswers(nextAnswers);
-      setQuestions(payload.questions || []);
-      setMissing(payload.missing_required || []);
+      const saved = String((payload.start_answers || {})[FEEDBACK_PROMPT_KEY] || "");
+      storedRef.current = saved;
+      setValue(saved);
+      setReady(true);
     } catch (exc) {
       onError?.(dutchSaveError(exc));
     } finally {
@@ -55,29 +41,25 @@ export default function ClientPromptsPanel({
   }, [clientId, onError]);
 
   useEffect(() => {
-    answersRef.current = {};
-    setAnswers({});
-    setQuestions([]);
-    setMissing([]);
+    setValue("");
+    storedRef.current = "";
     load();
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
   }, [clientId, load]);
 
-  async function persist(nextAnswers) {
-    if (!clientId || !canEdit) return;
+  async function save() {
+    if (!clientId || !canEdit || !ready) return;
     setSaveStatus("saving");
     try {
+      const current = await api(`/api/clients/${clientId}/strategy`);
+      const start = { ...(current.start_answers || {}) };
+      start[FEEDBACK_PROMPT_KEY] = value;
       const payload = await api(`/api/clients/${clientId}/strategy`, {
         method: "PUT",
-        body: { start_answers: nextAnswers },
+        body: { start_answers: start },
       });
-      const merged = { ...(payload.start_answers || nextAnswers) };
-      answersRef.current = merged;
-      setAnswers(merged);
-      setMissing(payload.missing_required || []);
-      setQuestions(payload.questions || questions);
+      const saved = String((payload.start_answers || {})[FEEDBACK_PROMPT_KEY] || "");
+      storedRef.current = saved;
+      setValue(saved);
       setSaveStatus("saved");
     } catch (exc) {
       setSaveStatus("error");
@@ -85,94 +67,37 @@ export default function ClientPromptsPanel({
     }
   }
 
-  function scheduleSave(nextAnswers) {
-    if (!canEdit) return;
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      persist(nextAnswers).catch(() => {});
-    }, 700);
-  }
-
-  function setAnswer(key, value) {
-    const next = { ...answersRef.current, [key]: value };
-    answersRef.current = next;
-    setAnswers(next);
-    scheduleSave(next);
-  }
-
   if (!client) {
-    return (
-      <p className="banner">
-        Kies links een klant om de klantprompts te bekijken of aan te passen.
-      </p>
-    );
+    return <p className="banner">Kies links een klant om de prompt te bekijken of aan te passen.</p>;
   }
-
-  const promptQuestions = (questions || []).filter((q) => CLIENT_PROMPT_KEY_SET.has(q.key));
 
   return (
-    <section className="card stack" id="settings-client-prompts" aria-label="Klantprompts">
-      <div className="setup-block-head">
-        <h3 style={{ margin: 0 }}>
-          Klantprompts{" "}
-          <span className="badge badge-active">Alleen {client.name}</span>
-        </h3>
-        <span className="hint">
-          {saveStatus === "saving"
-            ? "Opslaan…"
-            : saveStatus === "saved"
-              ? "Opgeslagen"
-              : saveStatus === "error"
-                ? "Opslaan mislukt"
-                : canEdit
-                  ? "Wijzigingen worden automatisch bewaard"
-                  : "Wijzigingen worden automatisch bewaard"}
-        </span>
-      </div>
-      <p className="banner">
-        Deze prompts gelden voor <strong>{client.name}</strong>. Wissel links van klant om prompts
-        van een andere klant te zien. Algemene AI-prompts (voor alle klanten) staan bij{" "}
-        <strong>Technisch beheer → Prompts</strong>.
-      </p>
-      <p className="hint">
-        Zelfde velden en opslag als bij <strong>Klant inrichten → Klantprompts</strong>.
-      </p>
-      {loading ? <p className="muted">Prompts laden…</p> : null}
-      {!loading && !promptQuestions.length ? (
-        <p className="muted">Geen promptvelden beschikbaar.</p>
-      ) : null}
-      {promptQuestions.map((question) => {
-        const required = Boolean(question.required_for_complete);
-        const open = (missing || []).includes(question.key);
-        return (
-          <label key={question.key}>
-            {question.label}{" "}
-            {required ? (
-              <span className="required-mark">verplicht</span>
-            ) : (
-              <span className="muted">optioneel</span>
-            )}
-            {open ? <span className="setup-inline-todo"> · Nog invullen</span> : null}
-            <textarea
-              rows={3}
-              value={answers[question.key] || ""}
-              disabled={!canEdit}
-              readOnly={!canEdit}
-              onChange={(e) => setAnswer(question.key, e.target.value)}
-              onBlur={() => {
-                if (canEdit) persist(answersRef.current).catch(() => {});
-              }}
-              placeholder={question.short_question || ""}
-            />
-          </label>
-        );
-      })}
-      {canEdit ? null : (
-        <p className="hint">Je mag deze prompts niet bewerken met je huidige rol.</p>
+    <section className="card stack" id="settings-client-prompts" aria-label="Prompt voor feedback op posts">
+      <h3 style={{ margin: 0 }}>{client.name}</h3>
+      <label>
+        Prompt voor feedback op posts
+        <textarea
+          rows={8}
+          value={value}
+          disabled={!canEdit || loading || !ready}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setSaveStatus("idle");
+          }}
+          placeholder={loading ? "Prompt laden…" : "Typ hier de prompt voor feedback op posts."}
+        />
+      </label>
+      {canEdit ? (
+        <div className="row-actions">
+          <button className="primary" type="button" disabled={!ready || saveStatus === "saving"} onClick={save}>
+            {saveStatus === "saving" ? "Bezig…" : "Prompt opslaan"}
+          </button>
+          {saveStatus === "saved" ? <span className="hint">Opgeslagen</span> : null}
+          {saveStatus === "error" ? <span className="hint">Opslaan lukte niet</span> : null}
+        </div>
+      ) : (
+        <p className="hint">Je mag deze prompt niet bewerken met je huidige rol.</p>
       )}
-      {onNotice && canEdit ? (
-        <p className="hint">Tip: na aanpassen even wachten tot “Opgeslagen” verschijnt, of het veld verlaten.</p>
-      ) : null}
     </section>
   );
 }

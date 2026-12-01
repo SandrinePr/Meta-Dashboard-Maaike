@@ -5,13 +5,15 @@ import AiTrialPage from "./AiTrialPage.jsx";
 import DataTransferPage from "./DataTransferPage.jsx";
 import PromptsPage from "./PromptsPage.jsx";
 import ReportPlanningPage from "./ReportPlanningPage.jsx";
+import { ActivityPanel, RatingSettingsPanel } from "./PostsPage.jsx";
 
 const TABS = [
-  ["status", "API & koppelingen"],
-  ["prompts", "Prompts"],
-  ["planning", "Rapportplanning"],
-  ["backup", "Back-up & herstel"],
-  ["trial", "AI-proefrun"],
+  ["log", "Logboek"],
+  ["formula", "Beoordelingsformule"],
+  ["status", "API"],
+  ["planning", "Planning"],
+  ["backup", "Back-up"],
+  ["trial", "Simulatie"],
 ];
 
 const TAB_HINTS = {
@@ -49,23 +51,7 @@ export default function TechAdminPage({
   }
 
   return (
-    <div className="stack">
-      <p className="banner">
-        <strong>Technisch beheer</strong> staat apart van de dagelijkse schermen. Hier staan
-        API-instellingen, planning, back-ups en diagnose. Klantgegevens blijven in{" "}
-        <strong>Klant inrichten</strong>.
-      </p>
-      <p className="hint">
-        Facebook en Instagram koppelen blijft in <strong>Klant inrichten</strong>
-        {client ? ` (${client.name})` : ""}.{" "}
-        {onOpenClientSetup ? (
-          <button className="secondary" type="button" onClick={() => onOpenClientSetup()}>
-            Open Klant inrichten
-          </button>
-        ) : null}
-      </p>
-      <p className="hint">{TAB_HINTS[tab]}</p>
-
+    <div className="stack fit-page">
       <div className="subnav-tabs" role="tablist" aria-label="Technisch beheer">
         {TABS.map(([id, label]) => (
           <button
@@ -81,6 +67,16 @@ export default function TechAdminPage({
         ))}
       </div>
 
+      {tab === "log" && client ? <ActivityPanel client={client} /> : null}
+      {tab === "formula" && client ? (
+        <RatingSettingsPanel
+          client={client}
+          summary={null}
+          onSaved={() => onNotice?.("Beoordelingsformule bijgewerkt.")}
+          onError={onError}
+          startOpen
+        />
+      ) : null}
       {tab === "status" ? (
         <div className="stack">
           {canvaSteps ? (

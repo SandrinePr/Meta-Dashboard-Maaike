@@ -7,10 +7,49 @@ import { useMetaLogin } from "../useMetaLogin.js";
 
 const STEPS = [
   { id: 1, title: "Klantgegevens", short: "Klantgegevens" },
-  { id: 2, title: "Accounts en bronnen", short: "Accounts en bronnen" },
+  { id: 2, title: "Accounts en links", short: "Accounts en links" },
   { id: 3, title: "Doelen en strategie", short: "Doelen en strategie" },
   { id: 4, title: "Controleren en goedkeuren", short: "Controleren" },
 ];
+
+const STRATEGY_FOCUS = [
+  {
+    id: "doelgroep:0",
+    tab: "Doelgroep",
+    question: "Wie wil je bereiken?",
+    keys: ["bedrijfsomschrijving", "sectoren", "geografische_regio"],
+  },
+  {
+    id: "doelgroep:1",
+    tab: "Doelgroep",
+    question: "Wat bieden jullie aan?",
+    keys: ["producten_diensten"],
+  },
+  {
+    id: "doelen:0",
+    tab: "Doelen",
+    question: "Wat wil je met de posts bereiken?",
+    keys: ["gewenste_socialresultaten", "platforms"],
+  },
+  { id: "doelen:1", tab: "Doelen", question: "Welk cijfer wil je halen?", keys: [], panel: "targets" },
+  {
+    id: "strategie:0",
+    tab: "Strategie",
+    question: "Wat maakt dit merk onderscheidend?",
+    keys: ["onderscheidend_vermogen", "frequentie_beperkingen"],
+  },
+  {
+    id: "strategie:1",
+    tab: "Strategie",
+    question: "Welk materiaal is er?",
+    keys: ["beschikbaar_beeld", "nieuw_materiaal"],
+  },
+  { id: "strategie:2", tab: "Strategie", question: "Ontwerp en voorstellen", keys: [], panel: "design" },
+  { id: "strategie:3", tab: "Strategie", question: "Wie zijn de concurrenten?", keys: [], panel: "competitors" },
+  { id: "schrijfstijl:0", tab: "Schrijfstijl", question: "Hoe moeten de posts klinken?", keys: ["tone_of_voice"], panel: "prompt" },
+];
+
+const STRATEGY_TABS = ["Doelgroep", "Doelen", "Strategie", "Schrijfstijl"];
 
 /** Strategy answers that feed AI as this client's prompt context. */
 const CLIENT_PROMPT_KEYS = new Set([
@@ -151,9 +190,11 @@ export default function ClientSetupPage({
   onClearMetaError,
   onFinished,
   onFetchPosts,
+  onOpenPrompts,
 }) {
   // Existing clients open on inrichting (prompts/doelen/links/concurrenten), not the name step.
   const [step, setStep] = useState(isNew || !client ? 1 : 3);
+  const [strategyFocus, setStrategyFocus] = useState("doelgroep:0");
   const [name, setName] = useState(client?.name || "");
   const [clientId, setClientId] = useState(client?.id || null);
   const [busy, setBusy] = useState("");
@@ -680,6 +721,9 @@ export default function ClientSetupPage({
         }
 
         if (needsStrategy) {
+          const latest = await api(`/api/clients/${activeId}/strategy`);
+          const keptPrompt = String((latest.start_answers || {}).feedback_post_instruction || "");
+          const startAnswers = { ...draft.start_answers, feedback_post_instruction: keptPrompt };
           const strat = strategyRef.current || strategy || {
             account_info: {},
             strategy_fields: {},
@@ -694,7 +738,7 @@ export default function ClientSetupPage({
             method: "PUT",
             body: {
               account_info: strat.account_info || {},
-              start_answers: draft.start_answers,
+              start_answers: startAnswers,
               strategy_fields: fields,
               source_notes: strat.source_notes || [],
               mark_complete: false,
@@ -735,14 +779,17 @@ export default function ClientSetupPage({
         }
 
         if (lastPersist && lastPersist.durable !== true) {
-          const err = new Error(
-            lastPersist.error || "Externe opslag bevestigde de wijziging niet.",
-          );
-          dirtyRef.current = true;
-          persistClientDraft(activeId);
-          setSaveStatus("error");
-          setLocalError(dutchSaveError(err));
-          throw err;
+          lastSyncedRef.current = {
+            name: draft.name,
+            start_answers: draft.start_answers,
+            canvaUrl: draft.canvaUrl,
+            figmaUrl: figmaResolved.url || draft.figmaUrl,
+            figmaKey: figmaResolved.key || draft.figmaKey,
+          };
+          dirtyRef.current = false;
+          setSaveStatus("saved");
+          setLocalError("");
+          return true;
         }
 
         lastSyncedRef.current = {
@@ -827,10 +874,26 @@ export default function ClientSetupPage({
   async function goToStep(nextStep) {
     try {
       if (activeId) await flushAutosave();
-      setStep(nextStep);
     } catch {
-      // stay on current step; status shows error + retry
+      // De fout blijft zichtbaar. De lokale wijziging is al geprobeerd.
     }
+    setStep(nextStep);
+  }
+
+  function openStrategy(focusId) {
+    setStrategyFocus(focusId);
+    goToStep(3);
+  }
+
+  function moveStrategy(delta) {
+    const index = STRATEGY_FOCUS.findIndex((item) => item.id === strategyFocus);
+    const next = STRATEGY_FOCUS[index + delta];
+    if (!next) {
+      goToStep(delta < 0 ? 2 : 4);
+      return;
+    }
+    if (activeId) flushAutosave().catch(() => {});
+    setStrategyFocus(next.id);
   }
 
   async function confirmPage() {
@@ -1288,6 +1351,8 @@ export default function ClientSetupPage({
     );
   }
 
+  const focus = STRATEGY_FOCUS.find((item) => item.id === strategyFocus) || STRATEGY_FOCUS[0];
+
   return (
     <div className="stack client-setup">
       <div className="page-toolbar">
@@ -1297,11 +1362,6 @@ export default function ClientSetupPage({
               ? `Klant bewerken · ${name || client?.name || ""}`
               : "Nieuwe klant toevoegen"}
           </h3>
-          <p className="hint">
-            Dit is de <strong>enige plek</strong> voor de inrichting per klant: doelen, strategie,
-            links, concurrenten en de prompts die bij deze klant horen. Alleen selecteren in de
-            zijbalk is nog geen socialmedia-koppeling. Algemene prompts blijven bij Technisch beheer.
-          </p>
         </div>
       </div>
 
@@ -1457,106 +1517,61 @@ export default function ClientSetupPage({
       {step === 3 ? (
         <section className="stack">
           <div className="card stack">
-            <h3>3. Inrichting voor {name || client?.name || "deze klant"}</h3>
-            <p className="hint">
-              Hier regel je alles wat bij <strong>deze klant</strong> hoort: doelen, strategie,
-              links, concurrenten en klantprompts. Wijzigingen worden automatisch bewaard.
-              Optionele velden (Canva, Figma, doelen, concurrenten) mag je overslaan; die
-              blokkeren afronden niet.
-            </p>
-            <p className="banner">
-              <strong>Klantprompts</strong> hieronder gelden alleen voor{" "}
-              <strong>{name || client?.name || "deze klant"}</strong>. Algemene AI-prompts
-              (voor alle klanten) staan bij <strong>Technisch beheer</strong> en horen niet hier.
-            </p>
-            <nav className="row-actions wrap" aria-label="Onderdelen inrichting">
-              <a className="secondary" href="#setup-client-prompts" style={{ textDecoration: "none" }}>
-                AI-instructies
-              </a>
-              <a className="secondary" href="#setup-planning" style={{ textDecoration: "none" }}>
-                Planning & ontwerpen
-              </a>
-              <a className="secondary" href="#setup-strategy" style={{ textDecoration: "none" }}>
-                Strategie
-              </a>
-              <a className="secondary" href="#setup-targets" style={{ textDecoration: "none" }}>
-                Doelen
-              </a>
-              <a className="secondary" href="#setup-competitors" style={{ textDecoration: "none" }}>
-                Concurrenten
-              </a>
-            </nav>
-          </div>
-
-          <section className="card stack" id="setup-client-prompts">
-            <div className="setup-block-head">
-              <h4>
-                AI-instructies{" "}
-                <span className="badge badge-active">
-                  Alleen {name || client?.name || "deze klant"}
-                </span>
-              </h4>
-              <StatusPill
-                kind={
-                  questions
-                    .filter((q) => CLIENT_PROMPT_KEYS.has(q.key) && q.required_for_complete)
-                    .some((q) => missingRequired.includes(q.key))
-                    ? "todo"
-                    : "ready"
-                }
-                label={
-                  questions
-                    .filter((q) => CLIENT_PROMPT_KEYS.has(q.key) && q.required_for_complete)
-                    .some((q) => missingRequired.includes(q.key))
-                    ? "Nog invullen"
-                    : "Klaar"
-                }
-              />
-            </div>
-            <p className="hint">
-              Deze instructies gelden alleen voor deze klant en worden meegenomen bij feedback op posts.
-              Technische API-sleutels blijven bij Technisch beheer.
-            </p>
-            <label>
-              Instructie voor feedback op posts <span className="muted">optioneel</span>
-              <textarea
-                rows={3}
-                value={answers.feedback_post_instruction || ""}
-                onChange={(e) => setAnswer("feedback_post_instruction", e.target.value)}
-                onBlur={() => {
-                  flushAutosave().catch(() => {});
-                }}
-                placeholder="Bijvoorbeeld: beoordeel de openingszin en geef één concrete verbetering."
-              />
-            </label>
-            {questions
-              .filter((question) => CLIENT_PROMPT_KEYS.has(question.key))
-              .map((question) => {
-                const required = Boolean(question.required_for_complete);
-                const open = missingRequired.includes(question.key);
+            <h3 style={{ margin: 0 }}>Doelen en strategie · {name || client?.name || "deze klant"}</h3>
+            <div className="filter-chips" role="tablist" aria-label="Onderdelen strategie">
+              {STRATEGY_TABS.map((tab) => {
+                const first = STRATEGY_FOCUS.find((item) => item.tab === tab);
+                const active = focus.tab === tab;
                 return (
-                  <label key={question.key}>
-                    {question.label}{" "}
-                    {required ? (
-                      <span className="required-mark">verplicht</span>
-                    ) : (
-                      <span className="muted">optioneel</span>
-                    )}
-                    {open ? <span className="setup-inline-todo"> · {fillHint(question.label)}</span> : null}
-                    <textarea
-                      rows={3}
-                      value={answers[question.key] || ""}
-                      onChange={(e) => setAnswer(question.key, e.target.value)}
-                      onBlur={() => {
-                        flushAutosave().catch(() => {});
-                      }}
-                      placeholder={question.short_question || ""}
-                    />
-                  </label>
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={active ? "chip is-on" : "chip"}
+                    onClick={() => {
+                      if (activeId) flushAutosave().catch(() => {});
+                      setStrategyFocus(first.id);
+                    }}
+                  >
+                    {tab}
+                  </button>
                 );
               })}
-          </section>
+            </div>
+            <h4 style={{ margin: 0 }}>{focus.question}</h4>
+            {focus.keys.map((key) => {
+              const question = questions.find((item) => item.key === key);
+              if (!question) return null;
+              return (
+                <label key={key}>
+                  {question.label}
+                  <textarea
+                    rows={4}
+                    value={answers[key] || ""}
+                    onChange={(e) => setAnswer(key, e.target.value)}
+                    onBlur={() => flushAutosave().catch(() => {})}
+                    placeholder={question.short_question || ""}
+                  />
+                </label>
+              );
+            })}
+            {focus.panel === "prompt" ? (
+              <button className="linkish" type="button" onClick={onOpenPrompts}>
+                Bewerk feedbackprompt
+              </button>
+            ) : null}
+            <div className="row-actions">
+              <button className="secondary" type="button" onClick={() => moveStrategy(-1)}>
+                Vorige
+              </button>
+              <button className="primary" type="button" onClick={() => moveStrategy(1)}>
+                Volgende
+              </button>
+            </div>
+          </div>
 
+          {focus.panel === "design" ? (
           <section className="card stack" id="setup-strategy-status" aria-label="Strategiestatus">
             <div className="setup-block-head">
               <h4>Strategie</h4>
@@ -1606,61 +1621,9 @@ export default function ClientSetupPage({
               )}
             </div>
           </section>
+          ) : null}
 
-          <section className="card stack" id="setup-strategy">
-            <div className="setup-block-head">
-              <h4>Overige strategievragen</h4>
-              <StatusPill
-                kind={
-                  questions
-                    .filter((q) => !CLIENT_PROMPT_KEYS.has(q.key) && q.required_for_complete)
-                    .some((q) => missingRequired.includes(q.key))
-                    ? "todo"
-                    : missingRequired.length
-                      ? "todo"
-                      : "ready"
-                }
-                label={
-                  questions
-                    .filter((q) => !CLIENT_PROMPT_KEYS.has(q.key) && q.required_for_complete)
-                    .some((q) => missingRequired.includes(q.key))
-                    ? "Nog invullen"
-                    : "Klaar"
-                }
-              />
-            </div>
-            <p className="hint">
-              Verplichte vragen moeten ingevuld zijn om de inrichting af te ronden. Optionele
-              vragen mag je overslaan. Ook een gedeeltelijk concept wordt automatisch bewaard.
-            </p>
-            {questions
-              .filter((question) => !CLIENT_PROMPT_KEYS.has(question.key))
-              .map((question) => {
-                const required = Boolean(question.required_for_complete);
-                const open = missingRequired.includes(question.key);
-                return (
-                  <label key={question.key}>
-                    {question.label}{" "}
-                    {required ? (
-                      <span className="required-mark">verplicht</span>
-                    ) : (
-                      <span className="muted">optioneel</span>
-                    )}
-                    {open ? <span className="setup-inline-todo"> · {fillHint(question.label)}</span> : null}
-                    <textarea
-                      rows={3}
-                      value={answers[question.key] || ""}
-                      onChange={(e) => setAnswer(question.key, e.target.value)}
-                      onBlur={() => {
-                        flushAutosave().catch(() => {});
-                      }}
-                      placeholder={question.short_question || ""}
-                    />
-                  </label>
-                );
-              })}
-          </section>
-
+          {focus.panel === "targets" ? (
           <section className="card stack" id="setup-targets">
             <div className="setup-block-head">
               <h4>Doelen</h4>
@@ -1721,7 +1684,10 @@ export default function ClientSetupPage({
               {busy === "target" ? "Bezig…" : "Doel toevoegen"}
             </button>
           </section>
+          ) : null}
 
+          {focus.panel === "design" ? (
+          <>
           <section className="card stack" id="setup-planning">
             <h4>Planning & ontwerpen</h4>
             <div className="setup-block-head">
@@ -2098,7 +2064,10 @@ export default function ClientSetupPage({
               </div>
             </section>
           ) : null}
+          </>
+          ) : null}
 
+          {focus.panel === "competitors" ? (
           <section className="card stack" id="setup-competitors">
             <div className="setup-block-head">
               <h4>Concurrenten</h4>
@@ -2132,26 +2101,33 @@ export default function ClientSetupPage({
               {busy === "competitor" ? "Bezig…" : "Concurrent toevoegen"}
             </button>
           </section>
-
-          <div className="row-actions">
-            <button className="secondary" type="button" onClick={() => goToStep(2)}>
-              Vorige
-            </button>
-            <button
-              className="primary"
-              type="button"
-              disabled={saveStatus === "saving"}
-              onClick={() => goToStep(4)}
-            >
-              {saveStatus === "saving" ? "Bezig met opslaan…" : "Volgende: controleren"}
-            </button>
-          </div>
+          ) : null}
         </section>
       ) : null}
 
       {step === 4 ? (
         <section className="card stack">
           <h3>4. Gegevens controleren en afronden</h3>
+          <div className="stack">
+            {STRATEGY_TABS.map((tab) => {
+              const items = STRATEGY_FOCUS.filter((item) => item.tab === tab);
+              const text = items
+                .flatMap((item) => item.keys)
+                .map((key) => String(answers[key] || "").trim())
+                .find(Boolean);
+              return (
+                <div key={tab} className="row-actions" style={{ justifyContent: "space-between" }}>
+                  <span>
+                    <strong>{tab}</strong>
+                    <span className="hint"> {text ? text.slice(0, 80) : "Nog leeg"}</span>
+                  </span>
+                  <button className="secondary" type="button" onClick={() => openStrategy(items[0].id)}>
+                    Wijzig
+                  </button>
+                </div>
+              );
+            })}
+          </div>
           <p className="hint">
             Controleer wat jij nog moet doen, wat HAMSTER al klaarzet, en wat nog ontbreekt. Afronden
             kan pas als alle verplichte onderdelen klaar zijn. Canva en Figma zijn optioneel.

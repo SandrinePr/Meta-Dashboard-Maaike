@@ -13,7 +13,7 @@ export function StatStrip({ items }) {
   );
 }
 
-export function LineChart({ title, points, onPick }) {
+export function LineChart({ title, hint, points, onPick }) {
   const width = 520;
   const height = 180;
   const pad = 28;
@@ -29,7 +29,7 @@ export function LineChart({ title, points, onPick }) {
   return (
     <section className="card chart-card">
       <h3>{title}</h3>
-      <p className="hint">Bereik per week. Klik een punt voor de posts van die week.</p>
+      <p className="hint">{hint || "Bereik per week. Klik een punt voor de posts van die week."}</p>
       {points.length ? (
         <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title}>
           <polyline fill="none" stroke="#b87844" strokeWidth="3" points={line} />
@@ -75,7 +75,7 @@ export function BarChart({ title, hint, rows, onPick }) {
                 <span className="bar-track">
                   <span
                     className="bar-fill"
-                    style={{ width: row.value == null ? "0%" : `${Math.max(4, (row.value / max) * 100)}%` }}
+                    style={{ width: !row.value ? "0%" : `${Math.max(4, (row.value / max) * 100)}%` }}
                   />
                 </span>
                 <strong>{formatCount(row.value)}</strong>

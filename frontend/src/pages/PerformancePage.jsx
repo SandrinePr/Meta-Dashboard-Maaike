@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { BarChart } from "../components/SimpleCharts.jsx";
-import { formatCount, monthBounds, numericMetric, postInteractions, postIso, postKind, postPlatform } from "../postMetrics.js";
+import { formatCount, interactionPhrase, monthBounds, numericMetric, postInteractions, postIso, postKind, postPlatform, reachPhrase } from "../postMetrics.js";
 
 const DUTCH_MONTHS = [
   "januari",
@@ -340,36 +340,94 @@ function ResultsCharts({ posts, selection, monthsSpan, instagram, facebook, onOp
     .sort((a, b) => postInteractions(b) - postInteractions(a))
     .slice(0, 5);
 
+  const reachValues = inPeriod.map((post) => numericMetric(post, "reach")).filter((value) => value != null);
+  const interactionValues = inPeriod.map(postInteractions).filter((value) => value != null);
+  const platformName = channels.length === 1 ? channels[0] : "posts";
+  const countLabel = inPeriod.length === 1 ? `1 ${platformName}-post` : `${inPeriod.length} posts`;
+
   function openChannel(row) {
     onOpenFiltered?.({ platform: row.label, from: bounds.from, to: bounds.to, q: "" });
   }
 
   function openKind(row) {
-    onOpenFiltered?.({ platform: "", contentSoort: row.label, from: bounds.from, to: bounds.to, q: "" });
+    onOpenFiltered?.({ platform: "", contentSoort: row.kind || row.label, from: bounds.from, to: bounds.to, q: "" });
   }
+
+  if (inPeriod.length <= 1) {
+    const post = inPeriod[0];
+    return (
+      <div className="stack">
+        <section className="card stack">
+          <strong>{countLabel}</strong>
+          <p style={{ margin: 0 }}>{reachPhrase(reachValues)}</p>
+          <p style={{ margin: 0 }}>{interactionPhrase(interactionValues)}</p>
+          {post ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Post</th>
+                    <th>Kanaal</th>
+                    <th>Interacties</th>
+                    <th>Bereik</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="cell-clip">{post.caption || post.cells?.Tekst || post.permalink || "—"}</td>
+                    <td>{postPlatform(post) || "–"}</td>
+                    <td>{interactionPhrase(postInteractions(post) == null ? [] : [postInteractions(post)])}</td>
+                    <td>{reachPhrase(numericMetric(post, "reach") == null ? [] : [numericMetric(post, "reach")])}</td>
+                    <td>
+                      <button className="secondary" type="button" onClick={() => onOpenPost?.(post.id)}>
+                        Bekijk post
+                      </button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="hint">Geen posts in deze periode.</p>
+          )}
+        </section>
+      </div>
+    );
+  }
+
+  const showChannels = channels.length > 1;
+  const showKinds = kinds.length > 1;
 
   return (
     <div className="stack">
+      {showChannels || showKinds ? (
       <div className="chart-grid">
+        {showChannels ? (
         <BarChart
           title="Kanalen"
-          hint="Gemiddelde interacties per post. Klik een kanaal voor die posts."
+          hint="Gemiddelde interacties per post. Klik een balk voor die posts."
           rows={channels.map((label) => ({
             label,
             value: averageOf(inPeriod.filter((post) => postPlatform(post) === label)),
           }))}
           onPick={openChannel}
         />
+        ) : null}
+        {showKinds ? (
         <BarChart
           title="Soorten posts"
-          hint="Gemiddelde interacties per post."
+          hint="Gemiddelde interacties per post. Klik een balk voor die posts."
           rows={kinds.map((label) => ({
-            label,
+            label: /^image$/i.test(label) ? "Afbeelding" : /^video$/i.test(label) ? "Video" : label,
+            kind: label,
             value: averageOf(inPeriod.filter((post) => postKind(post) === label)),
           }))}
           onPick={openKind}
         />
+        ) : null}
       </div>
+      ) : null}
       <section className="card stack">
         <h3>Best presterende posts</h3>
         <p className="hint">Gesorteerd op interacties in deze periode.</p>
@@ -390,8 +448,8 @@ function ResultsCharts({ posts, selection, monthsSpan, instagram, facebook, onOp
                   <tr key={post.id}>
                     <td className="cell-clip">{post.caption || post.cells?.Tekst || post.permalink || "—"}</td>
                     <td>{postPlatform(post) || "–"}</td>
-                    <td>{formatCount(postInteractions(post))}</td>
-                    <td>{formatCount(numericMetric(post, "reach"))}</td>
+                    <td>{interactionPhrase(postInteractions(post) == null ? [] : [postInteractions(post)])}</td>
+                    <td>{reachPhrase(numericMetric(post, "reach") == null ? [] : [numericMetric(post, "reach")])}</td>
                     <td>
                       <button className="secondary" type="button" onClick={() => onOpenPost?.(post.id)}>
                         Bekijk post

@@ -4,16 +4,18 @@ import { BarChart, LineChart, StatStrip } from "../components/SimpleCharts.jsx";
 import {
   formatCount,
   formatMonthShort,
+  interactionPhrase,
   monthBounds,
   monthKey,
   numericMetric,
   postInteractions,
   postIso,
   postPlatform,
+  reachPhrase,
   weekBuckets,
 } from "../postMetrics.js";
 
-export default function StartPage({ client, onOpenPosts }) {
+export default function StartPage({ client, onOpenPosts, onMonth }) {
   const [posts, setPosts] = useState(null);
   const [error, setError] = useState("");
   const [month, setMonth] = useState("");
@@ -29,6 +31,7 @@ export default function StartPage({ client, onOpenPosts }) {
         setPosts(rows);
         const months = [...new Set(rows.map((post) => monthKey(postIso(post))).filter(Boolean))].sort();
         setMonth(months.at(-1) || "");
+        onMonth?.(months.at(-1) || "");
       })
       .catch(() => {
         if (!cancelled) setError("De cijfers konden niet worden geladen.");
@@ -46,14 +49,18 @@ export default function StartPage({ client, onOpenPosts }) {
   const bounds = monthBounds(month);
   const inPeriod = (posts || []).filter((post) => {
     const iso = postIso(post);
-    return iso && bounds.from && iso >= bounds.from && iso <= bounds.to;
+    const platform = postPlatform(post).toLowerCase();
+    return iso && bounds.from && iso >= bounds.from && iso <= bounds.to && !platform.includes("linkedin");
   });
 
   const reachValues = inPeriod.map((post) => numericMetric(post, "reach")).filter((value) => value != null);
   const interactionValues = inPeriod.map(postInteractions).filter((value) => value != null);
   const interactionSum = interactionValues.reduce((sum, value) => sum + value, 0);
   const channels = [...new Set(inPeriod.map(postPlatform).filter(Boolean))];
-  const weeks = weekBuckets(inPeriod, bounds.from, bounds.to);
+  const knownWeeks = weekBuckets(inPeriod, bounds.from, bounds.to).filter((week) => week.reach != null);
+  const coverage = reachValues.length < inPeriod.length
+    ? `Cijfers van ${reachValues.length} van ${inPeriod.length} posts`
+    : "";
 
   function openChannel(row) {
     onOpenPosts?.({ platform: row.label, from: bounds.from, to: bounds.to, q: "" });
@@ -76,7 +83,10 @@ export default function StartPage({ client, onOpenPosts }) {
                   key={key}
                   type="button"
                   className={key === month ? "chip is-on" : "chip"}
-                  onClick={() => setMonth(key)}
+                  onClick={() => {
+                    setMonth(key);
+                    onMonth?.(key);
+                  }}
                 >
                   {formatMonthShort(key)}
                 </button>
@@ -88,23 +98,41 @@ export default function StartPage({ client, onOpenPosts }) {
           <StatStrip
             items={[
               { label: "Posts", value: formatCount(inPeriod.length) },
-              { label: "Bereik", value: reachValues.length ? formatCount(reachValues.reduce((a, b) => a + b, 0)) : "–" },
-              { label: "Interacties", value: interactionValues.length ? formatCount(interactionSum) : "–" },
+              { label: "Bereik", value: reachPhrase(reachValues) },
+              { label: "Interacties", value: interactionPhrase(interactionValues) },
               {
                 label: "Gemiddelde interacties per post",
-                value: interactionValues.length ? formatCount(interactionSum / interactionValues.length) : "–",
+                value: interactionValues.length ? interactionPhrase([interactionSum / interactionValues.length]) : "– interacties",
               },
             ]}
           />
+          {coverage ? <p className="hint">{coverage}</p> : null}
           <div className="chart-grid">
-            <LineChart
-              title="Bereik per week"
-              points={weeks.map((week) => ({ ...week, value: week.reach }))}
-              onPick={openWeek}
-            />
+            {knownWeeks.length >= 2 ? (
+              <LineChart
+                title="Bereik per week"
+                hint="Totaal bereikte accounts per week, opgeteld per post."
+                points={knownWeeks.map((week) => ({ ...week, value: week.reach }))}
+                onPick={openWeek}
+              />
+            ) : knownWeeks.length === 1 ? (
+              <section className="card chart-card">
+                <h3>Bereik per week</h3>
+                <p>
+                  <strong>{knownWeeks[0].label}</strong>
+                  <span className="hint"> {reachPhrase([knownWeeks[0].reach])}</span>
+                </p>
+              </section>
+            ) : (
+              <section className="card chart-card">
+                <h3>Bereik per week</h3>
+                <p className="hint">Nog geen bereikcijfers</p>
+              </section>
+            )}
+            {channels.length > 1 ? (
             <BarChart
               title="Bereik per kanaal"
-              hint="Klik een kanaal om die posts te openen."
+              hint="Totaal bereikte accounts, opgeteld per post. Klik een kanaal om die posts te openen."
               rows={channels.map((label) => {
                 const rows = inPeriod.filter((post) => postPlatform(post) === label);
                 const known = rows.map((post) => numericMetric(post, "reach")).filter((value) => value != null);
@@ -112,6 +140,7 @@ export default function StartPage({ client, onOpenPosts }) {
               })}
               onPick={openChannel}
             />
+            ) : null}
           </div>
         </>
       ) : null}
