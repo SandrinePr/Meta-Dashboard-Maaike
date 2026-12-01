@@ -725,6 +725,7 @@ export default function PostsPage({
           )}
         </section>
       ) : filteredPosts.length > 0 ? (
+        <>
         <div className="table-wrap fit-scroll">
           <table>
             <thead>
@@ -772,6 +773,32 @@ export default function PostsPage({
               })}
             </tbody>
           </table>
+          </div>
+          <div className="cards">
+            {filteredPosts.map((post) => {
+              const cells = post.cells || {};
+              const interactions = ["likes", "comments", "shares", "saves"]
+                .map((name) => metricValue(post, name))
+                .map((value) => (value == null || value === "" ? null : Number(value)))
+                .filter((value) => Number.isFinite(value));
+              const caption = post.caption || cells.Tekst || post.permalink || "—";
+              return (
+                <article className="card post-card" key={`card-${post.id}`}>
+                  <strong>{post.published_label || cells.Publicatiedatum || "—"} · {post.platform_label || cells.Platform || post.platform || "—"}</strong>
+                  <p>{caption}</p>
+                  <p>Bereik: {metricText(metricValue(post, "reach"))}</p>
+                  <p>Interacties: {interactions.length ? interactions.reduce((sum, value) => sum + value, 0) : "—"}</p>
+                  <button
+                    className="linkish"
+                    type="button"
+                    onClick={() => setFeedbackPostId((current) => (current === post.id ? null : post.id))}
+                  >
+                    Bekijk feedback
+                  </button>
+                </article>
+              );
+            })}
+          </div>
           {feedbackPostId ? (
             <PostFeedback
               clientId={client.id}
@@ -779,7 +806,7 @@ export default function PostsPage({
               canEdit={canEdit}
             />
           ) : null}
-        </div>
+        </>
       ) : (
         <section className="card stack" style={{ gap: "0.6rem" }}>
           <strong>Geen posts bij deze zoekopdracht</strong>

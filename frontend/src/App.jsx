@@ -7,6 +7,7 @@ import ClientSetupPage from "./pages/ClientSetupPage.jsx";
 import ComparisonPage from "./pages/ComparisonPage.jsx";
 import ReportsAnalysisPage from "./pages/ReportsAnalysisPage.jsx";
 import SettingsHubPage from "./pages/SettingsHubPage.jsx";
+import PlanningenPanel from "./components/PlanningenPanel.jsx";
 import TechAdminPage from "./pages/TechAdminPage.jsx";
 import SocialPostsPage from "./pages/SocialPostsPage.jsx";
 import StartPage from "./pages/StartPage.jsx";
@@ -35,6 +36,7 @@ const TITLES = {
   client_settings: "Alle klanten",
   client_setup: "Klant inrichten",
   client_prompts: "Klantprompts",
+  planning: "Planningen",
 };
 
 const DAILY_PAGES = new Set(["social_posts", "results", "reports_analysis"]);
@@ -476,9 +478,8 @@ export default function App() {
       openClientSetup(selected);
       return;
     }
-    if (next === "settings" || next === "planning") {
-      setSettingsTab(next === "planning" ? "planning" : "prompts");
-      next = "settings";
+    if (next === "settings") {
+      setSettingsTab("prompts");
     }
     if (next === "results") {
       setSocialTab("performance");
@@ -911,6 +912,7 @@ export default function App() {
               onOpenConnect={canEdit ? () => openClientSetup(selected) : undefined}
             />
           ) : null}
+          {page === "planning" && selected ? <PlanningenPanel client={selected} /> : null}
           {page === "settings" ? (
             <SettingsHubPage
               client={selected}

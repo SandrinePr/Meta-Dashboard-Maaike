@@ -71,8 +71,10 @@ button {
 .sidebar {
   position: sticky;
   top: 0;
-  align-self: start;
-  height: 100dvh;
+  align-self: stretch;
+  width: 100%;
+  height: 100%;
+  min-height: 100dvh;
   max-height: 100dvh;
   overflow: auto;
   display: flex;
@@ -146,15 +148,14 @@ button {
   flex-direction: column;
   gap: 0.5rem;
   margin-top: 1rem;
-  flex: 1;
 }
 
 .theme-switch {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0.35rem;
-  margin-top: auto;
-  padding-top: 1rem;
+  margin-top: 0.75rem;
+  padding-top: 0;
 
   button {
     border: 1px solid rgba(242, 240, 236, 0.25);
@@ -2664,6 +2665,14 @@ body:not(.theme-light) .stat-tile {
   grid-template-columns: 1.3fr 1fr;
   gap: 1rem;
   align-items: start;
+}
+
+.comparison-page .chart-grid {
+  grid-template-columns: 1fr;
+}
+
+.comparison-page .table-wrap {
+  width: 100%;
 }
 
 .chart-card svg {

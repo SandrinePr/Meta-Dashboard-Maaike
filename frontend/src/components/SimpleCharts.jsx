@@ -46,6 +46,9 @@ export function LineChart({ title, hint, points, onPick }) {
                 >
                   <title>{`${point.label}: ${formatCount(point.value)}`}</title>
                 </circle>
+                <text x={point.x} y={point.y - 12} textAnchor="middle" fontSize="12" fontWeight="700" fill="currentColor">
+                  {formatCount(point.value)}
+                </text>
                 <text x={point.x} y={height - 6} textAnchor="middle" fontSize="11" fill="currentColor">
                   {point.label}
                 </text>

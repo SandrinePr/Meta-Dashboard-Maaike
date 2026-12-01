@@ -44,6 +44,18 @@ function monthLabelNl(year, month) {
   return "—";
 }
 
+function isTestReport(report) {
+  const title = String(report?.title || "").toLowerCase();
+  const origin = String(report?.origin || "").toLowerCase();
+  const year = Number(report?.period_year || 0);
+  return (
+    year >= 2030 ||
+    /\bqa\b|testrapport|testreport/.test(title) ||
+    origin.includes("qa") ||
+    origin.includes("test")
+  );
+}
+
 function isTechnicalTitle(title) {
   const t = String(title || "").trim().toLowerCase();
   if (!t) return true;
@@ -251,7 +263,8 @@ function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpen
     ? `Algemeen trendrapport – ${monthTitle}`
     : `${client.name} – Klantrapport ${monthTitle}`;
   const period = mode === "trend" ? monthTitle : clientPeriod;
-  const current = (reports || [])
+  const visibleReports = (reports || []).filter((item) => !isTestReport(item));
+  const current = visibleReports
     .filter(
       (item) =>
         item.report_type === type &&
@@ -259,6 +272,9 @@ function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpen
         Number(item.period_month) === cursor.month,
     )
     .sort((a, b) => b.id - a.id)[0];
+  const linkedTrend = current?.linked_trend_report_id
+    ? (reports || []).find((item) => item.id === current.linked_trend_report_id)
+    : null;
   const badge = current ? resolveReportBadge(current) : null;
   const missing = mode === "client"
     ? (inspect?.sources_overview?.sources || []).filter((src) => src.required && !src.ready)
@@ -351,6 +367,11 @@ function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpen
         <button type="button" className="secondary" onClick={() => shift(1)} aria-label="Volgende maand">›</button>
       </div>
       {period ? <p className="hint">{period}</p> : null}
+      {mode === "client" && current ? (
+        <p className="hint">
+          Gekoppeld trendrapport: {linkedTrend ? displayReportTitle(linkedTrend, client.name) : "geen"}
+        </p>
+      ) : null}
       {error ? <p className="banner error">{error}</p> : null}
       <div className="report-status-row">
         <div>
@@ -496,11 +517,11 @@ export default function ReportsPage({
 
   const allReports = data?.reports || [];
   const clientReports = useMemo(
-    () => allReports.filter((r) => r.report_type === "client"),
+    () => allReports.filter((r) => r.report_type === "client" && !isTestReport(r)),
     [allReports]
   );
   const trendReports = useMemo(
-    () => allReports.filter((r) => r.report_type === "trend"),
+    () => allReports.filter((r) => r.report_type === "trend" && !isTestReport(r)),
     [allReports]
   );
 
