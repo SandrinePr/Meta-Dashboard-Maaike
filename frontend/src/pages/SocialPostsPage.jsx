@@ -257,11 +257,15 @@ export default function SocialPostsPage({
         setChannelStatus(payload.channel_status);
       }
       const fetchedCount = Array.isArray(payload?.posts) ? payload.posts.length : 0;
-      setTopNotice(
-        fetchedCount > 0
-          ? `Gelukt! Er staan nu ${fetchedCount} berichten klaar om te bekijken.`
-          : "Het ophalen is gelukt, maar er zijn nog geen berichten gevonden op de gekoppelde accounts.",
-      );
+      if (payload?.fetch_status === "partial" || payload?.fetch_status === "failed") {
+        setTopNotice(payload.fetch_message || "Instagram en Facebook zijn niet allebei bijgewerkt. Bestaande berichten blijven staan.");
+      } else {
+        setTopNotice(
+          fetchedCount > 0
+            ? `Gelukt. Er staan nu ${fetchedCount} berichten klaar om te bekijken.`
+            : "Het ophalen is gelukt, maar er zijn nog geen berichten gevonden op de gekoppelde accounts.",
+        );
+      }
       setPostsReloadToken((n) => n + 1);
       await loadChannelAndWeekly(targetId);
       await onSynced?.();

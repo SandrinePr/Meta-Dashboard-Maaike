@@ -51,6 +51,10 @@ def build_channel_status(conn, client, posts=None) -> dict:
         ))
     )
 
+    if "pages_read_engagement" in str(client.last_fetch_detail or ""):
+        fb_label = f"{fb_label} · laatste poging mislukt, machtiging ontbreekt"
+        if "Instagram: 0" not in str(client.last_fetch_detail or ""):
+            ig_label = f"{ig_label} · bijgewerkt"
     last_raw = client.last_fetch_at or latest_sync_at(conn, client.client_id)
     formatted_sync = format_sync_moment(last_raw) if last_raw else None
     has_fetched = bool(formatted_sync and formatted_sync not in {"not available", "niet beschikbaar", "—"})
@@ -115,10 +119,16 @@ def build_channel_status(conn, client, posts=None) -> dict:
             if missing_channels
             else ""
         )
-        next_action = (
-            f"Er staan {own_count} berichten van {client.name} klaar. "
-            f"Haal nieuwe berichten op wanneer je cijfers wilt bijwerken.{extra}"
-        )
+        if client.last_fetch_status in {"partial", "failed"} and "pages_read_engagement" in str(client.last_fetch_detail or ""):
+            next_action = (
+                "Instagram kan worden bijgewerkt. Facebook niet: Meta mist de machtiging "
+                "pages_read_engagement op deze pagina. Bestaande berichten blijven staan."
+            )
+        else:
+            next_action = (
+                f"Er staan {own_count} berichten van {client.name} klaar. "
+                f"Haal nieuwe berichten op wanneer je cijfers wilt bijwerken.{extra}"
+            )
         action_key = "fetch_updates"
         action_label = "Nieuwe berichten ophalen"
 

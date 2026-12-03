@@ -537,10 +537,10 @@ def _report(run: _Run) -> dict:
         message = f"{run.rate_limited} {counts}{period}{extra}"
     elif run.errors or run.insight_failures or run.truncated:
         status = "partial" if run.instagram_count or run.facebook_count else "failed"
-        message = f"Fetch partly succeeded. {counts}{period}{extra}"
+        message = f"{_platform_summary(run)} {counts}{extra}"
     else:
         status = "complete"
-        message = f"Fetch fully succeeded. {counts}{period}"
+        message = f"Instagram en Facebook zijn bijgewerkt. {counts}"
     return {
         "status": status,
         "message": " ".join(message.split()),
@@ -549,6 +549,23 @@ def _report(run: _Run) -> dict:
         "period_from": period_from,
         "period_until": period_until,
     }
+
+
+def _platform_summary(run: _Run) -> str:
+    ig = "Instagram is bijgewerkt." if run.instagram_count else "Instagram leverde geen nieuwe berichten."
+    facebook_error = next((item for item in run.errors if item.startswith("Facebook:")), "")
+    if "pages_read_engagement" in facebook_error or "permission" in facebook_error.lower():
+        fb = (
+            "Facebook is niet opgehaald: Meta weigert de pagina omdat de machtiging "
+            "pages_read_engagement ontbreekt. Bestaande Facebook-berichten blijven staan."
+        )
+    elif facebook_error:
+        fb = "Facebook is niet opgehaald. Bestaande Facebook-berichten blijven staan."
+    elif run.facebook_count:
+        fb = "Facebook is bijgewerkt."
+    else:
+        fb = "Facebook leverde geen nieuwe berichten."
+    return f"{ig} {fb}"
 
 
 def _insight_map(payload: dict) -> dict[str, int]:
