@@ -141,6 +141,8 @@ def content_fingerprint(payload: bytes) -> str:
     if isinstance(data, dict):
         data = dict(data)
         data.pop("exported_at", None)
+        data.pop("saved_at", None)
+        data.pop("revision", None)
         stable = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(stable).hexdigest()
     return hashlib.sha256(payload).hexdigest()
@@ -302,9 +304,24 @@ def durable_persist_result(result: dict[str, Any] | None) -> dict[str, Any]:
     return payload
 
 
+def _push_allowed() -> bool:
+    """Production Render may upload. A local database never overwrites that backup."""
+    if os.getenv("RENDER", "").strip().lower() == "true":
+        return True
+    return os.getenv("MAAIKE_PERSIST_ALLOW_PUSH", "").strip().lower() in {"1", "true", "yes"}
+
+
 def push_if_changed(conn) -> dict[str, Any]:
     """Export and upload only when content hash differs from last successful push."""
     cfg = persist_config()
+    if cfg["enabled"] and not _push_allowed():
+        return durable_persist_result(
+            {
+                "pushed": False,
+                "reason": "local_push_blocked",
+                "error": "Lokale gegevens worden niet naar de productiebewaarplaats geschreven.",
+            }
+        )
     if not cfg["enabled"]:
         return durable_persist_result(
             {
@@ -318,6 +335,27 @@ def push_if_changed(conn) -> dict[str, Any]:
     payload = _data_transfer().export_package_json_bytes(conn)
     digest = content_fingerprint(payload)
     state = _load_state()
+    provider = cfg.get("provider") or _provider_for_url(url)
+    remote_revision = 0
+    if provider == "github":
+        remote = _get_github(url)
+        if not remote.get("ok") and remote.get("reason") != "remote_empty":
+            return durable_persist_result(
+                {
+                    "pushed": False,
+                    "reason": "remote_unreadable",
+                    "error": "De huidige productiebewaarplaats kon niet worden gelezen. Er is niets overschreven.",
+                }
+            )
+        if remote.get("ok"):
+            remote_raw = json.dumps(remote["data"], ensure_ascii=False).encode("utf-8")
+            if content_fingerprint(remote_raw) == digest:
+                state["last_pushed_sha256"] = digest
+                _save_state(state)
+                return durable_persist_result(
+                    {"pushed": False, "reason": "unchanged", "sha256": digest, "provider": provider}
+                )
+            remote_revision = int(remote["data"].get("revision") or 0)
     if state.get("last_pushed_sha256") == digest:
         return durable_persist_result(
             {
@@ -328,7 +366,12 @@ def push_if_changed(conn) -> dict[str, Any]:
                 "provider": cfg.get("provider"),
             }
         )
-    provider = cfg.get("provider") or _provider_for_url(url)
+    document = json.loads(payload.decode("utf-8"))
+    document["revision"] = remote_revision + 1
+    document["saved_at"] = __import__("datetime").datetime.now(
+        tz=__import__("datetime").timezone.utc
+    ).isoformat()
+    payload = json.dumps(document, ensure_ascii=False).encode("utf-8")
     if provider == "github":
         result = _put_github(url, payload)
     else:

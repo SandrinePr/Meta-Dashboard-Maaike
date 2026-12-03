@@ -161,6 +161,7 @@ def test_persist_skips_unchanged_upload(tmp_path, monkeypatch):
 
     monkeypatch.setenv("MAAIKE_DATABASE_PATH", str(tmp_path / "persist.db"))
     monkeypatch.setenv("MAAIKE_PERSIST_ENABLED", "1")
+    monkeypatch.setenv("MAAIKE_PERSIST_ALLOW_PUSH", "1")
     monkeypatch.setenv("MAAIKE_PERSIST_BACKUP_URL", "https://example.test/backup.json")
     initialize_database()
 

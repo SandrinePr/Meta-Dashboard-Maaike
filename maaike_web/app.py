@@ -1740,7 +1740,11 @@ def create_app() -> FastAPI:
             fetch_client_posts(client_id)
         except MetaConnectError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return _posts_payload(client_id)
+        with transaction() as conn:
+            persist = _safe_persist_push(conn)
+        payload = _posts_payload(client_id)
+        payload["persist"] = persist
+        return payload
 
     @app.patch("/api/clients/{client_id}/posts/{post_id}")
     def patch_post(client_id: int, post_id: int, body: EditorialBody) -> dict:

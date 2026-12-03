@@ -415,6 +415,10 @@ def start_competitor_scheduler() -> None:
 
             with transaction() as conn:
                 run_due_sync(conn, fetch_client=fetch_client, crawl_competitor=crawl, owner="process")
+            with transaction() as conn:
+                from maaike.persist_remote import push_if_changed
+
+                push_if_changed(conn)
 
         scheduler.add_job(
             _planned_sync,
