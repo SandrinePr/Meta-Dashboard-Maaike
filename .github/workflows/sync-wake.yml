@@ -1,0 +1,79 @@
+# Wekt HAMSTER op Render Free en start alleen wat volgens de Amsterdam-klok verlopen is.
+# De job doet niets tot de GitHub-variable HAMSTER_SYNC_WAKE op true staat.
+# Op Render moet ENABLE_SCHEDULER=1 staan, anders antwoordt het endpoint zonder Meta-aanroep.
+#
+# GitHub Actions cron is UTC. Beide tijden dekken zomer- en wintertijd.
+# Het endpoint is idempotent: een tweede of vertraagde run haalt dezelfde ronde niet opnieuw op.
+
+name: Sync wake-up
+
+on:
+  schedule:
+    # Zondag 09:05 Amsterdam: 07:05 UTC (zomer) en 08:05 UTC (winter)
+    - cron: "5 7 * * 0"
+    - cron: "5 8 * * 0"
+    # Nachtelijke spreiding voor concurrenten, 22:05 Amsterdam in zomer en winter
+    - cron: "5 20 * * *"
+    - cron: "5 21 * * *"
+    # Ochtend-inhaal voor een gemiste zondag. Concurrenten alleen als het buiten werktijd is.
+    - cron: "20 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  wake-and-sync:
+    if: vars.HAMSTER_SYNC_WAKE == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Wake Render and trigger due sync
+        env:
+          MAAIKE_CRON_SECRET: ${{ secrets.MAAIKE_CRON_SECRET }}
+          MAAIKE_TRIGGER_URL: ${{ secrets.MAAIKE_TRIGGER_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MAAIKE_CRON_SECRET:-}" ] || [ -z "${MAAIKE_TRIGGER_URL:-}" ]; then
+            echo "Missing MAAIKE_CRON_SECRET or MAAIKE_TRIGGER_URL" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, sys, urllib.error, urllib.request
+          from urllib.parse import urlparse
+
+          trigger = os.environ["MAAIKE_TRIGGER_URL"]
+          parsed = urlparse(trigger)
+          health = f"{parsed.scheme}://{parsed.netloc}/api/health"
+          sync_url = f"{parsed.scheme}://{parsed.netloc}/api/planning/sync/trigger"
+          print(f"Waking {health}")
+          for attempt in range(1, 11):
+              try:
+                  with urllib.request.urlopen(health, timeout=20) as resp:
+                      print("Health", resp.status, resp.read().decode()[:200])
+                      break
+              except Exception as exc:
+                  print(f"Health not ready ({attempt}): {exc}")
+                  if attempt == 10:
+                      sys.exit(1)
+                  import time
+                  time.sleep(10)
+          body = json.dumps({"trigger_source": "github_actions"}).encode()
+          req = urllib.request.Request(
+              sync_url,
+              data=body,
+              method="POST",
+              headers={
+                  "Content-Type": "application/json",
+                  "X-Cron-Secret": os.environ["MAAIKE_CRON_SECRET"],
+                  "User-Agent": "hamster-github-actions-sync/1.0",
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=180) as resp:
+                  payload = json.loads(resp.read().decode())
+          except urllib.error.HTTPError as exc:
+              print(exc.read().decode("utf-8", "replace"), file=sys.stderr)
+              sys.exit(1)
+          print(json.dumps(payload, ensure_ascii=False, indent=2))
+          if payload.get("paid_ai_called"):
+              print("Unexpected paid AI call", file=sys.stderr)
+              sys.exit(1)
+          PY

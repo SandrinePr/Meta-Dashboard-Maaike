@@ -86,7 +86,7 @@ def schedule_view(conn, *, now: datetime | None = None) -> dict:
     message = "Nog nooit opgehaald"
     if run is not None:
         message = str(run["message"] or message)
-    return {
+    view = {
         "label": "Elke zondag ophalen",
         "time": str(row["time_local"] or "09:00"),
         "paused": bool(row["paused"]),
@@ -99,6 +99,26 @@ def schedule_view(conn, *, now: datetime | None = None) -> dict:
         "next_resume_at": str(run["next_resume_at"] or "") if run else "",
         "extras": extras,
     }
+    return _with_planner(conn, view, moment)
+
+
+def _with_planner(conn, view: dict, moment: datetime) -> dict:
+    try:
+        from maaike.sync_schedule import describe_plan
+
+        plan = describe_plan(conn, moment)
+    except Exception:
+        return view
+    view["scheduler_enabled"] = plan.get("enabled")
+    view["planner_next"] = plan.get("next_slot")
+    view["last_sync"] = plan.get("last_run")
+    view["due_clients"] = [item["name"] for item in plan.get("clients") or [] if item.get("due")]
+    view["due_competitors"] = [
+        item["username"] for item in plan.get("competitors") or [] if item.get("due")
+    ]
+    if plan.get("next_slot"):
+        view["next_run"] = plan["next_slot"]
+    return view
 
 
 def save_schedule(conn, *, time_local: str | None = None, paused: bool | None = None) -> dict:

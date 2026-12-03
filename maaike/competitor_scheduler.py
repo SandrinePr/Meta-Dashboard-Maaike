@@ -378,6 +378,11 @@ def start_competitor_scheduler() -> None:
     if os.environ.get("DISABLE_COMPETITOR_SCHEDULER") == "1":
         logger.info("Competitor scheduler disabled via DISABLE_COMPETITOR_SCHEDULER=1")
         return
+    from maaike.sync_schedule import scheduler_enabled
+
+    if not scheduler_enabled():
+        logger.info("Sync scheduler not started because ENABLE_SCHEDULER is off.")
+        return
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return
     with _start_lock:
@@ -391,22 +396,36 @@ def start_competitor_scheduler() -> None:
             return
 
         scheduler = BackgroundScheduler(timezone=AMSTERDAM)
+
+        def _planned_sync():
+            from maaike.db import transaction
+            from maaike.sync_schedule import run_due_sync
+
+            def fetch_client(client_id: int) -> dict:
+                from maaike.post_fetch import fetch_client_posts
+
+                fetch_client_posts(client_id)
+                return {"ok": True}
+
+            def crawl(client_id: int, username: str) -> dict:
+                result = crawl_one_competitor(conn, client_id, username, max_pages=1)
+                if result.get("status") == "failed":
+                    return {"error": "; ".join(result.get("errors") or ["Ophalen niet gelukt."])}
+                return {"ok": True}
+
+            with transaction() as conn:
+                run_due_sync(conn, fetch_client=fetch_client, crawl_competitor=crawl, owner="process")
+
         scheduler.add_job(
-            run_hourly_competitor_tick,
+            _planned_sync,
             CronTrigger(minute=12, timezone=AMSTERDAM),
             id="maaike_competitor_hourly",
             replace_existing=True,
             max_instances=1,
             coalesce=True,
         )
-        def _sunday_tick():
-            from maaike.db import transaction
-            from maaike.sunday_fetch import maybe_due
-            with transaction() as conn:
-                maybe_due(conn)
-
         scheduler.add_job(
-            _sunday_tick,
+            _planned_sync,
             CronTrigger(minute=5, timezone=AMSTERDAM),
             id="maaike_sunday_fetch",
             replace_existing=True,
@@ -418,14 +437,14 @@ def start_competitor_scheduler() -> None:
         _started = True
         _set_tick(
             action="started",
-            detail="Uurlijkse competitor-crawl gepland (minuut :12, alleen buiten werktijd).",
+            detail="Planning actief om :05 en :12. Meta alleen voor wat verlopen is.",
         )
         logger.info(
             "Competitor scheduler started (hourly at :12 Europe/Amsterdam, off-hours only)."
         )
         # Catch-up once if we boot during off-hours
         threading.Thread(
-            target=lambda: run_hourly_competitor_tick(force=False),
-            name="competitor-catchup",
+            target=_planned_sync,
+            name="sync-catchup",
             daemon=True,
         ).start()

@@ -466,6 +466,53 @@ def create_app() -> FastAPI:
                 local_pages=payload.get("local_pages"),
                 force=bool(payload.get("force")),
             )
+
+    @app.post("/api/planning/sync/trigger")
+    def trigger_sync_schedule(request: Request, body: dict | None = None) -> dict:
+        """Wake entry for GitHub Actions. Does not call Meta while ENABLE_SCHEDULER is off."""
+        from maaike.sync_schedule import run_due_sync
+
+        expected_secret = os.getenv("MAAIKE_CRON_SECRET", "").strip()
+        if not expected_secret:
+            raise HTTPException(status_code=503, detail="MAAIKE_CRON_SECRET niet ingesteld op de server.")
+        provided = (request.headers.get("x-cron-secret") or "").strip()
+        if not provided:
+            auth_hdr = (request.headers.get("authorization") or "").strip()
+            if auth_hdr.lower().startswith("bearer "):
+                provided = auth_hdr[7:].strip()
+        if not provided or not secrets.compare_digest(provided, expected_secret):
+            raise HTTPException(status_code=401, detail="Ongeldige of ontbrekende cron-authenticatie.")
+
+        payload = body or {}
+        moment = None
+        if payload.get("simulated_datetime"):
+            moment = datetime.fromisoformat(str(payload["simulated_datetime"]))
+
+        def fetch_client(client_id: int) -> dict:
+            from maaike.post_fetch import fetch_client_posts
+
+            fetch_client_posts(client_id)
+            return {"ok": True}
+
+        def crawl(client_id: int, username: str) -> dict:
+            from maaike.competitor_scheduler import crawl_one_competitor
+
+            result = crawl_one_competitor(conn, client_id, username, max_pages=1)
+            if result.get("status") == "failed":
+                return {"error": "; ".join(result.get("errors") or ["Ophalen niet gelukt."])}
+            return {"ok": True}
+
+        with transaction() as conn:
+            result = run_due_sync(
+                conn,
+                moment,
+                fetch_client=fetch_client,
+                crawl_competitor=crawl,
+                owner=str(payload.get("trigger_source") or "github_actions")[:80],
+            )
+        result["paid_ai_called"] = False
+        return result
+
     @app.post("/api/report-planning/monthly-trend/trigger")
     def trigger_monthly_trend_schedule(request: Request, body: dict | None = None) -> dict:
         """Secured external cron/wake-up endpoint (e.g. GitHub Actions -> Render).
