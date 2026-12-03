@@ -49,6 +49,7 @@ function isTestReport(report) {
   const origin = String(report?.origin || "").toLowerCase();
   const year = Number(report?.period_year || 0);
   return (
+    Boolean(report?.is_mock) ||
     year >= 2030 ||
     /\bqa\b|testrapport|testreport/.test(title) ||
     origin.includes("qa") ||
@@ -429,7 +430,7 @@ export default function ReportsPage({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [showBuilder, setShowBuilder] = useState(true);
+  const [showBuilder, setShowBuilder] = useState(false);
   const [builderMode, setBuilderMode] = useState("client");
   const [expandedGroups, setExpandedGroups] = useState({});
   const [maxBudget, setMaxBudget] = useState("0.15");
@@ -1792,59 +1793,6 @@ function ReportPanelAdmin({
           }}
         >
           Uitvoervoorvertoning tonen
-        </button>
-        <label>
-          Testscenario
-          <select value={mockScenario} onChange={(e) => setMockScenario(e.target.value)}>
-            {MOCK_SCENARIOS.map((s) => (
-              <option key={s.value} value={s.value}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          className="secondary"
-          type="button"
-          disabled={busy || done}
-          onClick={() => {
-            setBusy(true);
-            setError("");
-            api(`/api/clients/${clientId}/reports/${report.id}/mock`, {
-              method: "POST",
-              body: { scenario: mockScenario },
-            })
-              .then(async (payload) => {
-                setDetail(payload);
-                await reloadList();
-                setNotice(`Testscenario “${mockScenario}” saved (no paid request).`);
-              })
-              .catch((exc) => setError(exc.message))
-              .finally(() => setBusy(false));
-          }}
-        >
-          Testscenario uitvoeren
-        </button>
-        <button
-          className="secondary"
-          type="button"
-          disabled={busy || done}
-          onClick={() => {
-            setBusy(true);
-            setError("");
-            api(`/api/clients/${clientId}/reports/${report.id}/execute`, {
-              method: "POST",
-              body: {
-                dry_run_paid: true,
-                max_budget_usd: maxBudget === "" ? null : Number(maxBudget),
-              },
-            })
-              .then(() => setNotice("Onverwacht: de droogtest had moeten blokkeren."))
-              .catch((exc) => setNotice(`Betaalde uitvoering geblokkeerd (verwacht): ${exc.message}`))
-              .finally(() => setBusy(false));
-          }}
-        >
-          Uitvoeren (droogtest — blokkeert betaalde run)
         </button>
       </div>
 

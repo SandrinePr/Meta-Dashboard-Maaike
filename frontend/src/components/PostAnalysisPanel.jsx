@@ -61,8 +61,7 @@ export default function PostAnalysisPanel({ clientId, postId, onError, onSaved }
 
       {!claudeReady ? (
         <p className="banner warn-soft">
-          Live AI-feedback staat nog niet aan. Je kunt wel zelf inzichten invullen of op{" "}
-          <strong>Voorbeeldfeedback testen</strong> klikken.
+          Live AI-feedback staat nog niet aan. Je kunt wel zelf een inzicht en vervolgactie invullen.
         </p>
       ) : null}
 
@@ -142,38 +141,6 @@ export default function PostAnalysisPanel({ clientId, postId, onError, onSaved }
           }}
         >
           2. Vraag AI-feedback (betaald)
-        </button>
-        <button
-          className="secondary"
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setBusy(true);
-            setNotice("");
-            setAdminDetail("");
-            api(`/api/clients/${clientId}/posts/${postId}/analysis/mock`, {
-              method: "POST",
-              body: { analysis_id: prepareResult?.analysis_id || null },
-            })
-              .then(async (payload) => {
-                const a = payload.analysis || {};
-                setInsight(a.insight_text || "");
-                setAction(a.action_text || "");
-                setRating(a.rating_text || "");
-                setSourceAnalysisId(a.id);
-                setPrepareResult((prev) => prev || { analysis_id: a.id });
-                setNotice("Voorbeeldfeedback is ingevuld (gratis). Je kunt de tekst hieronder aanpassen.");
-                await reload();
-                await onSaved?.();
-              })
-              .catch((exc) => {
-                setAdminDetail(exc.message || "");
-                onError?.("Het maken van voorbeeldfeedback is niet gelukt.");
-              })
-              .finally(() => setBusy(false));
-          }}
-        >
-          Voorbeeldfeedback testen (gratis)
         </button>
       </div>
 

@@ -78,10 +78,15 @@ export function BarChart({ title, hint, rows, onPick }) {
                 <span className="bar-track">
                   <span
                     className="bar-fill"
-                    style={{ width: !row.value ? "0%" : `${Math.max(4, (row.value / max) * 100)}%` }}
+                    style={{
+                      width:
+                        row.value == null || Number(row.value) <= 0
+                          ? "0%"
+                          : `${(Number(row.value) / max) * 100}%`,
+                    }}
                   />
                 </span>
-                <strong>{formatCount(row.value)}</strong>
+                <strong>{row.value == null ? "–" : formatCount(row.value)}</strong>
               </>
             );
             return onPick ? (

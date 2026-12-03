@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
+import { postIso } from "../postMetrics.js";
 import PerformancePage from "./PerformancePage.jsx";
 import PostsPage from "./PostsPage.jsx";
 
@@ -840,8 +841,15 @@ export default function SocialPostsPage({
           onSelectionChange={handlePeriodChange}
           onOpenCompetitors={onOpenCompetitors}
           onOpenConnect={onOpenConnect}
-          onOpenPost={(postId) => {
-            selectTab("all_posts", { fromPost: true });
+          onOpenPost={(postId, post) => {
+            const iso = postIso(post || {});
+            const key = iso.slice(0, 7);
+            const knownMonth = /^\d{4}-\d{2}$/.test(key);
+            if (knownMonth) {
+              setPeriod(key);
+              onPeriodChange?.(key);
+            }
+            selectTab("all_posts", { fromPost: !knownMonth });
             onOpenPost?.(postId);
           }}
           onOpenFiltered={(drill) => onDrill?.(drill)}

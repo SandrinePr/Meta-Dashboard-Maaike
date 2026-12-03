@@ -492,6 +492,7 @@ export default function App() {
   }
 
   function openSocialPost(postId) {
+    setPostDrill(null);
     setSocialTab("all_posts");
     openPage("social_posts", postId);
   }

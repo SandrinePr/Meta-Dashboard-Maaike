@@ -380,7 +380,7 @@ function ResultsCharts({ posts, selection, monthsSpan, instagram, facebook, onOp
                     <td>{interactionPhrase(postInteractions(post) == null ? [] : [postInteractions(post)])}</td>
                     <td>{reachPhrase(numericMetric(post, "reach") == null ? [] : [numericMetric(post, "reach")])}</td>
                     <td>
-                      <button className="secondary" type="button" onClick={() => onOpenPost?.(post.id)}>
+                      <button className="secondary" type="button" onClick={() => onOpenPost?.(post.id, post)}>
                         Bekijk post
                       </button>
                     </td>
@@ -451,7 +451,7 @@ function ResultsCharts({ posts, selection, monthsSpan, instagram, facebook, onOp
                     <td>{interactionPhrase(postInteractions(post) == null ? [] : [postInteractions(post)])}</td>
                     <td>{reachPhrase(numericMetric(post, "reach") == null ? [] : [numericMetric(post, "reach")])}</td>
                     <td>
-                      <button className="secondary" type="button" onClick={() => onOpenPost?.(post.id)}>
+                      <button className="secondary" type="button" onClick={() => onOpenPost?.(post.id, post)}>
                         Bekijk post
                       </button>
                     </td>

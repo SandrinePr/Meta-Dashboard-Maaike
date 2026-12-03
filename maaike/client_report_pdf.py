@@ -201,11 +201,11 @@ def _metrics_table(rows: list[dict[str, str]], styles: dict[str, ParagraphStyle]
 def build_client_report_pdf_bytes(presentation: dict[str, Any]) -> bytes:
     """Same layout for preview and download. Skips empty parts."""
     styles = _styles()
-    styles["title"].textColor = colors.white
-    styles["body"].textColor = colors.Color(0.93, 0.94, 0.95)
-    styles["h2"].textColor = colors.white
-    styles["h3"].textColor = colors.white
-    styles["note"].textColor = colors.Color(0.75, 0.78, 0.82)
+    styles["title"].textColor = DARK
+    styles["body"].textColor = DARK
+    styles["h2"].textColor = colors.Color(0.10, 0.15, 0.22)
+    styles["h3"].textColor = colors.Color(0.10, 0.15, 0.22)
+    styles["note"].textColor = MUTED
     styles["td"].textColor = colors.Color(0.12, 0.16, 0.22)
     styles["th"].textColor = colors.Color(0.12, 0.16, 0.22)
     navy = colors.Color(0.10, 0.15, 0.22)
@@ -349,15 +349,16 @@ def build_client_report_pdf_bytes(presentation: dict[str, Any]) -> bytes:
     def _page(canvas, _doc) -> None:
         canvas.saveState()
         canvas.setFillColor(navy)
-        canvas.rect(0, 0, A4[0], A4[1], fill=1, stroke=0)
+        canvas.rect(0, A4[1] - 14 * mm, A4[0], 14 * mm, fill=1, stroke=0)
+        canvas.rect(0, 0, A4[0], 12 * mm, fill=1, stroke=0)
         canvas.setFillColor(colors.white)
         canvas.setFont(_FONT_BOLD, 8)
-        canvas.drawString(14 * mm, A4[1] - 10 * mm, "RED ROCK")
+        canvas.drawString(14 * mm, A4[1] - 9 * mm, "RED ROCK")
         canvas.setFont(_FONT_REG, 8)
-        canvas.drawCentredString(A4[0] / 2, A4[1] - 10 * mm, "KLANT RAPPORT")
-        canvas.drawRightString(A4[0] - 14 * mm, A4[1] - 10 * mm, client[:28])
+        canvas.drawCentredString(A4[0] / 2, A4[1] - 9 * mm, "KLANT RAPPORT")
+        canvas.drawRightString(A4[0] - 14 * mm, A4[1] - 9 * mm, client[:28])
         canvas.setFont(_FONT_BOLD, 9)
-        canvas.drawCentredString(A4[0] / 2, 8 * mm, "RED ROCK")
+        canvas.drawCentredString(A4[0] / 2, 4 * mm, "RED ROCK")
         canvas.restoreState()
 
     doc.build(story, onFirstPage=_cover, onLaterPages=_page)

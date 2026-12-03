@@ -5,16 +5,12 @@ import PostAnalysisPanel from "../components/PostAnalysisPanel.jsx";
 import ResultCard from "../components/ResultCard.jsx";
 
 /** Normalize Publicatiedatum cells (ISO or DD-MM-YYYY) to YYYY-MM-DD for filters/sort. */
-function PostFeedback({ clientId, post, canEdit }) {
+function PostFeedback({ clientId, post }) {
   const [text, setText] = useState("");
-  const [canRequest, setCanRequest] = useState(false);
-  const [note, setNote] = useState("");
   useEffect(() => {
     if (!post) return undefined;
     let cancelled = false;
     setText("");
-    setCanRequest(false);
-    setNote("");
     api(`/api/clients/${clientId}/posts/${post.id}/analysis-panel`)
       .then((payload) => {
         if (cancelled) return;
@@ -26,7 +22,6 @@ function PostFeedback({ clientId, post, canEdit }) {
             "",
         ).trim();
         setText(stored);
-        setCanRequest(Boolean(canEdit && payload?.claude?.configured));
       })
       .catch(() => {
         if (!cancelled) setText(String(post?.log_insight || "").trim());
@@ -40,18 +35,6 @@ function PostFeedback({ clientId, post, canEdit }) {
     <div className="card stack" style={{ marginTop: "0.75rem" }}>
       <strong>Feedback bij deze post</strong>
       <p style={{ margin: 0 }}>{text || "Nog geen feedback"}</p>
-      {canRequest ? (
-        <div className="row-actions wrap">
-          <button
-            className="secondary"
-            type="button"
-            onClick={() => setNote("Feedback aanvragen start geen betaalde aanroep tijdens deze lokale test.")}
-          >
-            Feedback aanvragen
-          </button>
-          {note ? <span className="hint">{note}</span> : null}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -208,10 +191,7 @@ export default function PostsPage({
     onClearFocus?.();
   }, [focusPostId, focusSeq, overview]);
 
-  const totalPosts = (overview?.posts || []).filter((post) => {
-    const label = String(post.cells?.Platform || post.platform_label || post.platform || "");
-    return !label.toLowerCase().includes("linkedin");
-  }).length;
+  const totalPosts = (overview?.posts || []).length;
 
   const platformAvailability = useMemo(() => {
     if (!overview?.posts?.length) return [];
@@ -238,7 +218,7 @@ export default function PostsPage({
         return ia - ib;
       }
       return a[0].localeCompare(b[0]);
-    }).filter(([label]) => !String(label).toLowerCase().includes("linkedin"));
+    });
   }, [overview]);
 
   const filtersActive = Boolean(
@@ -275,7 +255,6 @@ export default function PostsPage({
         if (!hay.includes(q)) return false;
       }
       const platformText = String(cells.Platform || post.platform_label || post.platform || "");
-      if (platformText.toLowerCase().includes("linkedin")) return false;
       if (filters.platform && !platformText.toLowerCase().includes(filters.platform.toLowerCase())) {
         return false;
       }

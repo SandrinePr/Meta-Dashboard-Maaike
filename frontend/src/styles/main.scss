@@ -223,7 +223,7 @@ button {
 .panel {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   max-width: none;
@@ -239,7 +239,7 @@ button {
 .fit-page {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
@@ -2834,5 +2834,21 @@ body.theme-light {
   .sidebar {
     background: #101c2c;
     color: #f2f0ec;
+  }
+
+  .sidebar .app-brand,
+  .sidebar h2,
+  .sidebar h3,
+  .sidebar strong,
+  .sidebar .sync-stats,
+  .sidebar .sync-stats strong {
+    color: #f2f0ec;
+  }
+
+  .stat-tile,
+  .stat-tile strong,
+  .chart-card,
+  .chart-card strong {
+    color: #101c2c;
   }
 }
