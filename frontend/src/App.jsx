@@ -54,8 +54,6 @@ const NAV = [
   ["reports_analysis", "Rapporten"],
   ["planning", "Planningen"],
   ["client_prompts", "Klantprompts"],
-  ["client_setup", "Klant inrichten"],
-  ["client_settings", "Klanten"],
   ["tech_admin", "Technisch beheer"],
 ];
 
