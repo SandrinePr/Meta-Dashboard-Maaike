@@ -386,7 +386,124 @@ def _page_options(user_token: str) -> list[PageOption]:
         rows.extend(page.get("data") or [])
         paging = page.get("paging") if isinstance(page.get("paging"), dict) else {}
         next_url = paging.get("next") if isinstance(paging, dict) else None
-    return pages_from_accounts(rows)
+    options = pages_from_accounts(rows)
+    if options:
+        return options
+    granted = _granted_page_ids(user_token)
+    missing_token = [
+        str(row.get("id") or "").strip()
+        for row in rows
+        if isinstance(row, dict) and str(row.get("id") or "").strip() and not str(row.get("access_token") or "").strip()
+    ]
+    page_ids = []
+    for page_id in [*missing_token, *granted]:
+        if page_id and page_id not in page_ids:
+            page_ids.append(page_id)
+    fetched = _pages_by_id(user_token, page_ids)
+    if fetched:
+        return fetched
+    portfolio = _pages_from_businesses(user_token)
+    if portfolio:
+        return portfolio
+    if page_ids:
+        raise MetaConnectError(
+            "De login bevat paginarechten, maar Meta gaf voor die pagina's geen paginatoken. "
+            "Dit is onvoldoende paginatoegang. HAMSTER heeft de pagina's niet weggefilterd."
+        )
+    if rows:
+        raise MetaConnectError(
+            "Meta stuurde pagina's terug zonder paginatoken. "
+            "HAMSTER kan die niet als koppeling gebruiken. Dit is onvoldoende paginatoegang."
+        )
+    raise MetaConnectError(
+        "Meta-login is gelukt, maar /me/accounts is leeg en de login bevat geen paginarechten "
+        "voor een specifieke Facebook-pagina. Vink in Meta de Facebook-pagina aan, niet alleen "
+        "het Instagram-account. Dit is een ontbrekende paginamachtiging, geen filterfout."
+    )
+
+
+def _granted_page_ids(user_token: str) -> list[str]:
+    """Page ids Meta granted on this login, even when /me/accounts stays empty."""
+    app_id = _credential("MAAIKE_META_APP_ID")
+    app_secret = _credential("MAAIKE_META_APP_SECRET")
+    if not app_id or not app_secret:
+        return []
+    app_token = f"{app_id}|{app_secret}"
+    try:
+        payload = _get_json(
+            f"https://graph.facebook.com/{_graph_version()}/debug_token",
+            {"input_token": user_token, "access_token": app_token},
+            secrets=(user_token, app_secret, app_token),
+        )
+    except MetaConnectError:
+        return []
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    found: list[str] = []
+    for item in data.get("granular_scopes") or []:
+        if not isinstance(item, dict):
+            continue
+        scope = str(item.get("scope") or "")
+        if not scope.startswith("pages_"):
+            continue
+        for target in item.get("target_ids") or []:
+            page_id = str(target).strip()
+            if page_id and page_id not in found:
+                found.append(page_id)
+    return found
+
+
+def _pages_by_id(user_token: str, page_ids: list[str]) -> list[PageOption]:
+    options: list[PageOption] = []
+    for page_id in page_ids[:50]:
+        try:
+            payload = _get_json(
+                f"https://graph.facebook.com/{_graph_version()}/{page_id}",
+                {
+                    "fields": "id,name,access_token,instagram_business_account{id,username}",
+                    "access_token": user_token,
+                },
+                secrets=(user_token,),
+            )
+        except MetaConnectError:
+            continue
+        option = _page_option(payload)
+        if option is not None:
+            options.append(option)
+    return options
+
+
+def _pages_from_businesses(user_token: str) -> list[PageOption]:
+    """Pages visible through a Business Portfolio when /me/accounts does not list them."""
+    try:
+        payload = _get_json(
+            f"https://graph.facebook.com/{_graph_version()}/me/businesses",
+            {"fields": "id,name", "limit": "25", "access_token": user_token},
+            secrets=(user_token,),
+        )
+    except MetaConnectError:
+        return []
+    options: list[PageOption] = []
+    for business in payload.get("data") or []:
+        if not isinstance(business, dict):
+            continue
+        business_id = str(business.get("id") or "").strip()
+        if not business_id:
+            continue
+        for edge in ("owned_pages", "client_pages"):
+            try:
+                listed = _get_json(
+                    f"https://graph.facebook.com/{_graph_version()}/{business_id}/{edge}",
+                    {
+                        "fields": "id,name,access_token,instagram_business_account{id,username}",
+                        "limit": "50",
+                        "access_token": user_token,
+                    },
+                    secrets=(user_token,),
+                )
+            except MetaConnectError:
+                continue
+            options.extend(pages_from_accounts(listed.get("data") or []))
+    return options
 
 
 def _page_option(row: object) -> PageOption | None:

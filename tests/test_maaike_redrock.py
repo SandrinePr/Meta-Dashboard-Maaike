@@ -19,6 +19,7 @@ from maaike.meta_connect import (
     classify_access_failure,
     confirm_selected_page,
     normalize_redirect_uri,
+    _page_options,
     pages_from_accounts,
     public_failure_detail,
     readiness,
@@ -568,6 +569,35 @@ def test_connected_label_requires_a_verified_timestamp() -> None:
     )
     assert connection_label(bare) == "Nog niet gekoppeld"
     assert connection_label(checked) == "Gekoppeld met Pagina (@studio)"
+
+
+def test_empty_accounts_uses_the_page_granted_on_the_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAAIKE_META_APP_ID", "1234567890123456")
+    monkeypatch.setenv("MAAIKE_META_APP_SECRET", "super-secret-value")
+    monkeypatch.setenv("MAAIKE_META_GRAPH_API_VERSION", "v25.0")
+
+    def fake(url, params, secrets):
+        assert "super-secret-value" not in url
+        if url.endswith("/me/accounts"):
+            return {"data": []}
+        if url.endswith("/debug_token"):
+            return {"data": {"granular_scopes": [{"scope": "pages_show_list", "target_ids": ["111"]}]}}
+        if url.endswith("/111"):
+            return {
+                "id": "111",
+                "name": "Bbqube",
+                "access_token": "page-token-fictief",
+                "instagram_business_account": {"id": "222", "username": "bb_qube"},
+            }
+        if url.endswith("/me/businesses"):
+            return {"data": []}
+        raise AssertionError(url)
+
+    monkeypatch.setattr("maaike.meta_connect._get_json", fake)
+    pages = _page_options("user-token-fictief")
+    assert [page.page_name for page in pages] == ["Bbqube"]
+    assert pages[0].ig_username == "bb_qube"
+    assert "fictief" not in repr(pages[0])
 
 
 def test_login_url_hides_the_secret_and_missing_config_cannot_connect(monkeypatch: pytest.MonkeyPatch) -> None:
