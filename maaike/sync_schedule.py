@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -21,10 +21,27 @@ WORK_END_HOUR = 18
 RETRY_GAP = timedelta(hours=6)
 MAX_ATTEMPTS = 4
 COMPETITOR_INTERVAL = timedelta(days=7)
-LOCK_MINUTES = 50
+LOCK_MINUTES = 15
+MAX_CLIENTS_PER_WAKE = 4
+MAX_COMPETITORS_PER_WAKE = 8
+# UTC wakes. Pairs cover CET and CEST so one of each pair lands in the intended local hour.
+WAKE_CRONS = (
+    {"dow": 6, "hour": 7, "minute": 5},
+    {"dow": 6, "hour": 8, "minute": 5},
+    {"dow": None, "hour": 3, "minute": 5},
+    {"dow": None, "hour": 4, "minute": 5},
+    {"dow": None, "hour": 6, "minute": 20},
+    {"dow": None, "hour": 20, "minute": 5},
+    {"dow": None, "hour": 21, "minute": 5},
+)
 
 FetchClient = Callable[[int], dict]
 CrawlCompetitor = Callable[[int, str], dict]
+
+
+def _rate_limited(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return "rate" in text or "limit" in text or "wachttijd" in text
 
 
 def scheduler_enabled() -> bool:
@@ -90,6 +107,45 @@ def is_off_hours(moment: datetime) -> bool:
     if moment.weekday() >= 5:
         return True
     return moment.hour < WORK_START_HOUR or moment.hour >= WORK_END_HOUR
+
+
+def next_wake(after: datetime) -> datetime:
+    """First GitHub Actions wake at or after `after` (Europe/Amsterdam)."""
+    utc = timezone.utc
+    after_utc = after.astimezone(utc)
+    found: list[datetime] = []
+    for spec in WAKE_CRONS:
+        for offset in range(0, 9):
+            day = (after_utc + timedelta(days=offset)).date()
+            if spec["dow"] is not None and day.weekday() != spec["dow"]:
+                continue
+            candidate = datetime(day.year, day.month, day.day, spec["hour"], spec["minute"], tzinfo=utc)
+            if candidate > after_utc:
+                found.append(candidate)
+                break
+    if not found:
+        return after
+    return min(found).astimezone(AMSTERDAM)
+
+
+def weekly_wake_capacity(sample: datetime) -> dict[str, int]:
+    """How many competitor crawls fit in the seven days after sample."""
+    moment = _moment(sample)
+    end = moment + timedelta(days=7)
+    off_hours = 0
+    cursor = moment
+    while cursor < end:
+        wake = next_wake(cursor)
+        if wake <= cursor or wake >= end:
+            break
+        if is_off_hours(wake):
+            off_hours += 1
+        cursor = wake
+    return {
+        "off_hour_wakes": off_hours,
+        "competitors_per_wake": MAX_COMPETITORS_PER_WAKE,
+        "capacity": off_hours * MAX_COMPETITORS_PER_WAKE,
+    }
 
 
 def latest_occurrence(moment: datetime, weekday: int, time_local: str) -> datetime:
@@ -229,9 +285,11 @@ def describe_plan(conn, now: datetime | None = None) -> dict[str, Any]:
     moment = _moment(now)
     slot = _active_slot_start(conn, moment)
     nxt = _next_slot(conn, moment)
+    wake = next_wake(moment)
     clients = []
     for client in _clients(conn):
         reason = None if not _verified(client) else _due_client(conn, client, moment, slot)
+        state = _state(conn, f"client:{int(client['id'])}")
         clients.append(
             {
                 "id": int(client["id"]),
@@ -239,15 +297,29 @@ def describe_plan(conn, now: datetime | None = None) -> dict[str, Any]:
                 "verified": _verified(client),
                 "due": reason,
                 "skipped": None if _verified(client) else "geen geldige koppeling",
+                "last_success_at": (state or {}).get("last_success_at") or client.get("last_fetch_at"),
+                "status": (state or {}).get("last_status") or ("wacht op wekker" if reason else "bijgewerkt"),
+                "error": (state or {}).get("detail") if (state or {}).get("last_status") == "failed" else "",
+                "next": wake.isoformat(timespec="minutes") if reason else (nxt.isoformat(timespec="minutes") if nxt else None),
             }
         )
     competitors = []
     for client_id, username in _competitors(conn):
+        state = _state(conn, f"competitor:{client_id}:{username}")
+        due = _due_competitor(conn, client_id, username, moment)
         competitors.append(
             {
                 "client_id": client_id,
                 "username": username,
-                "due": _due_competitor(conn, client_id, username, moment),
+                "due": due,
+                "last_success_at": (state or {}).get("last_success_at"),
+                "status": (state or {}).get("last_status") or ("wacht op wekker" if due else "bijgewerkt"),
+                "error": (state or {}).get("detail") if (state or {}).get("last_status") == "failed" else "",
+                "next": wake.isoformat(timespec="minutes") if due or not (state or {}).get("last_success_at") else (
+                    (_parse((state or {}).get("last_success_at")) + COMPETITOR_INTERVAL).isoformat(timespec="minutes")
+                    if _parse((state or {}).get("last_success_at"))
+                    else wake.isoformat(timespec="minutes")
+                ),
             }
         )
     last = conn.execute("SELECT at, status, message FROM sync_run_log ORDER BY id DESC LIMIT 1").fetchone()
@@ -258,6 +330,11 @@ def describe_plan(conn, now: datetime | None = None) -> dict[str, Any]:
         "off_hours": is_off_hours(moment),
         "weekly_slot_started": slot.isoformat(timespec="minutes") if slot else None,
         "next_slot": nxt.isoformat(timespec="minutes") if nxt else None,
+        "next_wake": wake.isoformat(timespec="minutes"),
+        "execution_note": (
+            "De ingestelde tijd is het moment vanaf wanneer een ronde verlopen is. "
+            "Uitvoering volgt op de eerstvolgende wekker, niet op de exacte minuut."
+        ),
         "clients": clients,
         "competitors": competitors,
         "last_run": dict(last) if last else None,
@@ -332,7 +409,12 @@ def run_due_sync(
     crawled = 0
     try:
         slot = _active_slot_start(conn, moment)
+        conn.commit()
+        processed_clients = 0
+        stop_for_limit = False
         for client in _clients(conn):
+            if processed_clients >= MAX_CLIENTS_PER_WAKE or stop_for_limit:
+                break
             if not _verified(client):
                 notes.append(f"{client['name']}: overgeslagen, geen geldige koppeling")
                 continue
@@ -345,30 +427,40 @@ def run_due_sync(
                 if result.get("error"):
                     raise RuntimeError(str(result["error"]))
                 _save_state(conn, key, moment, "done", reason, True)
+                conn.commit()
                 fetched += 1
+                processed_clients += 1
                 notes.append(f"{client['name']}: posts en statistieken bijgewerkt")
             except Exception as exc:
                 _save_state(conn, key, moment, "failed", str(exc), False)
+                conn.commit()
                 notes.append(f"{client['name']}: mislukt, volgende poging na 6 uur ({exc})")
+                if _rate_limited(exc):
+                    stop_for_limit = True
         due_competitors = [
             (client_id, username)
             for client_id, username in _competitors(conn)
             if _due_competitor(conn, client_id, username, moment)
         ]
         due_competitors.sort(key=lambda item: (_state(conn, f"competitor:{item[0]}:{item[1]}") or {}).get("last_success_at") or "")
-        if due_competitors:
-            client_id, username = due_competitors[0]
+        for client_id, username in due_competitors[:MAX_COMPETITORS_PER_WAKE]:
+            if stop_for_limit:
+                break
             key = f"competitor:{client_id}:{username}"
             try:
                 result = crawl_competitor(client_id, username) or {}
                 if result.get("error"):
                     raise RuntimeError(str(result["error"]))
                 _save_state(conn, key, moment, "done", "weekly", True)
+                conn.commit()
                 crawled += 1
                 notes.append(f"@{username}: concurrent bijgewerkt")
             except Exception as exc:
                 _save_state(conn, key, moment, "failed", str(exc), False)
+                conn.commit()
                 notes.append(f"@{username}: mislukt, volgende poging na 6 uur ({exc})")
+                if _rate_limited(exc):
+                    stop_for_limit = True
         message = " · ".join(notes) if notes else "Niets verlopen"
         status = "done" if not any("mislukt" in note for note in notes) else "partial"
         conn.execute(

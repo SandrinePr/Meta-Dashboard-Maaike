@@ -12,6 +12,9 @@ on:
     # Zondag 09:05 Amsterdam: 07:05 UTC (zomer) en 08:05 UTC (winter)
     - cron: "5 7 * * 0"
     - cron: "5 8 * * 0"
+    # Vroege ochtend buiten werktijd, 05:05 Amsterdam in zomer en winter
+    - cron: "5 3 * * *"
+    - cron: "5 4 * * *"
     # Nachtelijke spreiding voor concurrenten, 22:05 Amsterdam in zomer en winter
     - cron: "5 20 * * *"
     - cron: "5 21 * * *"

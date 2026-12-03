@@ -111,13 +111,19 @@ def _with_planner(conn, view: dict, moment: datetime) -> dict:
         return view
     view["scheduler_enabled"] = plan.get("enabled")
     view["planner_next"] = plan.get("next_slot")
+    view["next_wake"] = plan.get("next_wake")
+    view["execution_note"] = plan.get("execution_note")
+    view["items"] = {
+        "clients": plan.get("clients") or [],
+        "competitors": plan.get("competitors") or [],
+    }
     view["last_sync"] = plan.get("last_run")
     view["due_clients"] = [item["name"] for item in plan.get("clients") or [] if item.get("due")]
     view["due_competitors"] = [
         item["username"] for item in plan.get("competitors") or [] if item.get("due")
     ]
-    if plan.get("next_slot"):
-        view["next_run"] = plan["next_slot"]
+    if plan.get("next_wake"):
+        view["next_run"] = plan["next_wake"]
     return view
 
 

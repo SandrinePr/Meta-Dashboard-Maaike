@@ -172,12 +172,6 @@ def test_one_competitor_per_wake_and_new_one_is_included(monkeypatch):
         return {}
 
     run_due_sync(conn, WEDNESDAY_NIGHT, fetch_client=lambda *_: {}, crawl_competitor=crawl)
-    run_due_sync(
-        conn,
-        WEDNESDAY_NIGHT.replace(hour=23),
-        fetch_client=lambda *_: {},
-        crawl_competitor=crawl,
-    )
     assert crawled == [(1, "alfa"), (1, "beta")]
 
 
@@ -198,6 +192,66 @@ def test_second_trigger_while_locked_does_not_fetch(monkeypatch):
     )
     assert result["reason"] == "already_running"
     assert seen == []
+
+
+def test_capacity_covers_twenty_clients_in_summer_and_winter():
+    from maaike.sync_schedule import weekly_wake_capacity
+
+    for sample in (
+        datetime.fromisoformat("2026-01-07T09:00:00+01:00"),
+        datetime.fromisoformat("2026-07-08T09:00:00+02:00"),
+    ):
+        capacity = weekly_wake_capacity(sample)
+        for clients, each in ((5, 6), (10, 6), (20, 6)):
+            assert capacity["capacity"] >= clients * each, (sample, clients, capacity)
+
+
+def test_client_chunk_resumes_after_interrupted_wake(monkeypatch):
+    monkeypatch.setenv("ENABLE_SCHEDULER", "1")
+    conn = _db()
+    for index in range(1, 7):
+        _client(conn, index, f"Klant {index}", fetched="2026-11-01T00:00:00+01:00")
+    seen = []
+    run_due_sync(conn, AMSTERDAM_SUNDAY, fetch_client=lambda cid: seen.append(cid) or {}, crawl_competitor=lambda *_: {})
+    run_due_sync(
+        conn,
+        AMSTERDAM_SUNDAY.replace(hour=22),
+        fetch_client=lambda cid: seen.append(cid) or {},
+        crawl_competitor=lambda *_: {},
+    )
+    assert seen == [1, 2, 3, 4, 5, 6]
+
+
+def test_rate_limit_stops_the_rest_of_the_batch(monkeypatch):
+    monkeypatch.setenv("ENABLE_SCHEDULER", "1")
+    conn = _db()
+    _client(conn, 1, "Red Rock", fetched="2026-11-01T00:00:00+01:00")
+    conn.execute(
+        "INSERT INTO client_comparison_preferences (client_id, competitors_json) VALUES (1, ?)",
+        ('["alfa", "beta", "gamma"]',),
+    )
+    crawled = []
+
+    def crawl(_client_id, username):
+        crawled.append(username)
+        if username == "alfa":
+            raise RuntimeError("Meta rate limit")
+        return {}
+
+    run_due_sync(conn, WEDNESDAY_NIGHT, fetch_client=lambda *_: {}, crawl_competitor=crawl)
+    assert crawled == ["alfa"]
+
+
+def test_custom_time_executes_on_the_following_wake(monkeypatch):
+    monkeypatch.setenv("ENABLE_SCHEDULER", "0")
+    conn = _db()
+    from maaike.sunday_fetch import ensure_tables, save_schedule
+
+    ensure_tables(conn)
+    view = save_schedule(conn, time_local="15:00", paused=False)
+    assert view["planner_next"].startswith("2026-12-06T15:00") or "15:00" in view["time"]
+    assert "wekker" in (view.get("execution_note") or "")
+    assert view["next_run"] != view["planner_next"]
 
 
 def test_dashboard_plan_uses_saved_sunday_time(monkeypatch):

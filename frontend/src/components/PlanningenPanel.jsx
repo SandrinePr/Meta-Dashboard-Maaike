@@ -112,9 +112,26 @@ export default function PlanningenPanel({ client }) {
             <input type="time" value={timeDraft} onChange={(event) => setTimeDraft(event.target.value)} />
           ) : (
             sunday?.time || "09:00"
-          )} · {sunday?.next_run || "zondag 09:00"}</span>
+          )} · volgende wekker {sunday?.next_run || "zondag 09:00"}</span>
         </div>
-        <p className="hint" style={{ margin: 0 }}>{sunday?.message || "Nog nooit opgehaald"}{sunday?.source ? ` · bron: ${sunday.source}` : ""}</p>
+        <p className="hint" style={{ margin: 0 }}>{sunday?.execution_note}</p>
+        <p className="hint" style={{ margin: 0 }}>{sunday?.message || "Nog nooit opgehaald"}{sunday?.scheduler_enabled ? " · automatische planning aan" : " · automatische planning uit"}</p>
+        {(sunday?.items?.clients || []).map((item) => (
+          <p key={`c-${item.id}`} className="hint" style={{ margin: 0 }}>
+            {item.name}: {item.skipped || item.status || "onbekend"}
+            {item.last_success_at ? ` · laatst gelukt ${item.last_success_at}` : " · nog niet gelukt"}
+            {item.due ? ` · volgende ${item.next}` : ""}
+            {item.error ? ` · ${item.error}` : ""}
+          </p>
+        ))}
+        {(sunday?.items?.competitors || []).map((item) => (
+          <p key={`k-${item.client_id}-${item.username}`} className="hint" style={{ margin: 0 }}>
+            @{item.username}: {item.status || "onbekend"}
+            {item.last_success_at ? ` · laatst gelukt ${item.last_success_at}` : " · nog niet gelukt"}
+            {` · volgende ${item.next || "binnen 7 dagen"}`}
+            {item.error ? ` · ${item.error}` : ""}
+          </p>
+        ))}
         <div className="row-actions wrap">
           <button className="primary" type="button" disabled={busy === "run"} onClick={async () => {
             setBusy("run");
