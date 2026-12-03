@@ -197,9 +197,21 @@ def _next_slot(conn, moment: datetime) -> datetime | None:
 
 
 def _clients(conn) -> list[dict]:
+    has_secrets = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'client_meta_secrets'"
+    ).fetchone()
+    token_sql = (
+        """EXISTS (
+            SELECT 1 FROM client_meta_secrets s
+            WHERE s.client_id = clients.id AND length(trim(s.page_access_token)) > 0
+        )"""
+        if has_secrets
+        else "0"
+    )
     rows = conn.execute(
-        """
-        SELECT id, name, meta_status, meta_connected_at, meta_page_name, last_fetch_at
+        f"""
+        SELECT id, name, meta_status, meta_connected_at, meta_page_name, meta_page_id,
+               meta_ig_user_id, last_fetch_at, {token_sql} AS has_page_token
         FROM clients
         ORDER BY id
         """
@@ -212,6 +224,9 @@ def _verified(client: dict) -> bool:
         str(client.get("meta_status") or "") == "connected"
         and str(client.get("meta_connected_at") or "").strip()
         and str(client.get("meta_page_name") or "").strip()
+        and str(client.get("meta_page_id") or "").strip()
+        and str(client.get("meta_ig_user_id") or "").strip()
+        and int(client.get("has_page_token") or 0)
     )
 
 

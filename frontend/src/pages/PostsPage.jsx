@@ -698,11 +698,26 @@ export default function PostsPage({
           ) : (
             <>
               <strong>Nog geen posts voor {client.name}</strong>
-              <p style={{ margin: 0 }}>
-                De accounts zijn gekoppeld, maar er staan nog geen berichten in HAMSTER. Gebruik
-                “Posts ophalen” om de eerste berichten binnen te halen. Tot die tijd zijn bereik en
-                interacties leeg, niet nul.
-              </p>
+              {data?.access?.reconnect_required ? (
+                <>
+                  <p style={{ margin: 0 }}>
+                    {data.access.own_posts
+                      ? "Eigen posts kunnen worden opgehaald."
+                      : "De koppeling is niet compleet. Eigen posts, statistieken en concurrenten blijven dicht tot je opnieuw koppelt. Bereik en interacties zijn leeg, niet nul."}
+                  </p>
+                  {onOpenConnect ? (
+                    <button className="primary" type="button" onClick={onOpenConnect}>
+                      Opnieuw koppelen
+                    </button>
+                  ) : null}
+                </>
+              ) : (
+                <p style={{ margin: 0 }}>
+                  De accounts zijn gekoppeld, maar er staan nog geen berichten in HAMSTER. Gebruik
+                  “Posts ophalen” om de eerste berichten binnen te halen. Tot die tijd zijn bereik en
+                  interacties leeg, niet nul.
+                </p>
+              )}
             </>
           )}
         </section>

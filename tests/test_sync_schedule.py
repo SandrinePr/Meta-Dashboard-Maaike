@@ -24,7 +24,18 @@ def _db() -> sqlite3.Connection:
             meta_status TEXT,
             meta_connected_at TEXT,
             meta_page_name TEXT,
+            meta_page_id TEXT,
+            meta_ig_user_id TEXT,
             last_fetch_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE client_meta_secrets (
+            client_id INTEGER PRIMARY KEY,
+            page_access_token TEXT,
+            user_access_token TEXT
         )
         """
     )
@@ -42,8 +53,10 @@ def _db() -> sqlite3.Connection:
 def _client(conn, client_id, name, *, linked=True, fetched=None):
     conn.execute(
         """
-        INSERT INTO clients (id, name, meta_status, meta_connected_at, meta_page_name, last_fetch_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO clients (
+            id, name, meta_status, meta_connected_at, meta_page_name, meta_page_id, meta_ig_user_id, last_fetch_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             client_id,
@@ -51,9 +64,32 @@ def _client(conn, client_id, name, *, linked=True, fetched=None):
             "connected" if linked else "not_connected",
             "2026-12-01T10:00:00+01:00" if linked else None,
             name if linked else None,
+            f"page-{client_id}" if linked else None,
+            f"ig-{client_id}" if linked else None,
             fetched,
         ),
     )
+    if linked:
+        conn.execute(
+            "INSERT INTO client_meta_secrets (client_id, page_access_token, user_access_token) VALUES (?, 'pagetoken', 'usertoken')",
+            (client_id,),
+        )
+
+
+def test_missing_page_token_is_not_retried(monkeypatch):
+    monkeypatch.setenv("ENABLE_SCHEDULER", "1")
+    conn = _db()
+    _client(conn, 2, "BBQube")
+    conn.execute("DELETE FROM client_meta_secrets WHERE client_id = 2")
+    seen = []
+    result = run_due_sync(
+        conn,
+        AMSTERDAM_SUNDAY,
+        fetch_client=lambda cid: seen.append(cid) or {},
+        crawl_competitor=lambda *_: {},
+    )
+    assert seen == []
+    assert result["fetched_clients"] == 0
 
 
 def test_disabled_scheduler_makes_no_calls(monkeypatch):

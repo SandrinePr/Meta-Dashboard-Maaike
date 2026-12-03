@@ -1178,12 +1178,7 @@ def create_app() -> FastAPI:
             clients = list_clients(conn)
             payload = []
             for client in clients:
-                item = _client_out(client)
-                if item["connected"] and load_page_secret(conn, client.client_id) is None:
-                    item["connected"] = False
-                    item["status_label"] = (
-                        "Gekoppeld zonder toestemming om posts van concurrenten op te halen"
-                    )
+                item = _client_out(client, conn)
                 payload.append(item)
         return {
             "database_name": database_path().name,
@@ -2541,8 +2536,11 @@ def create_app() -> FastAPI:
         session_id, cookie = _session(request)
         with transaction() as conn:
             client = _require_client(conn, client_id)
+            from maaike.repository import meta_access
+
+            access = meta_access(conn, client)
         pending = pending_for(session_id, client_id)
-        payload = _attach_meta_admin(_meta_out(client, settings), request)
+        payload = _attach_meta_admin(_meta_out(client, settings, access), request)
         payload["pages"] = pages_public(pending) if pending is not None else None
         response = JSONResponse(payload)
         if cookie:
@@ -2785,7 +2783,10 @@ def _posts_payload(client_id: int) -> dict:
                 }
         except Exception:
             latest_feedback = {}
-    connected = _is_connected(client)
+        from maaike.repository import meta_access
+
+        access = meta_access(conn, client)
+    connected = bool(access["own_posts"])
     if client.last_fetch_detail:
         fetch_message = client.last_fetch_detail
     elif connected:
@@ -2838,6 +2839,15 @@ def _posts_payload(client_id: int) -> dict:
         "unset_label": UNSET_LABEL,
         "rating_pending": RATING_PENDING,
         "fetch_available": connected,
+        "access": {
+            "own_posts": access["own_posts"],
+            "insights": access["insights"],
+            "competitors": access["competitors"],
+            "can_refresh_from_stored_login": access["can_refresh_from_stored_login"],
+            "expired": access["expired"],
+            "reconnect_required": access["reconnect_required"],
+            "status_label": access["status_label"],
+        },
         "fetch_status": client.last_fetch_status,
         "fetch_message": fetch_message,
         "empty_message": (
@@ -2971,26 +2981,42 @@ def _is_connected(client: Client) -> bool:
     return is_verified_link(client)
 
 
-def _client_out(client: Client) -> dict:
-    connected = _is_connected(client)
+def _client_out(client: Client, conn=None) -> dict:
+    access = None
+    if conn is not None:
+        from maaike.repository import meta_access
+
+        access = meta_access(conn, client)
+    connected = bool(access["own_posts"]) if access else _is_connected(client)
     detail = None if connected else client.meta_status_detail
-    expires = format_sync_moment(client.meta_token_expires_at) if connected and client.meta_token_expires_at else None
+    expires_raw = client.meta_token_expires_at if (access["own_posts"] if access else connected) else client.meta_token_expires_at
+    expires = format_sync_moment(expires_raw) if expires_raw else None
     return {
         "id": client.client_id,
         "name": client.name,
-        "status_label": connection_label(client),
+        "status_label": access["status_label"] if access else connection_label(client),
         "connected": connected,
         "status_detail": detail,
         "expires_label": expires,
         "meta_status": client.meta_status,
         "page_name": client.meta_page_name,
         "ig_username": client.meta_ig_username,
+        "access": {
+            "own_posts": access["own_posts"],
+            "insights": access["insights"],
+            "competitors": access["competitors"],
+            "can_refresh_from_stored_login": access["can_refresh_from_stored_login"],
+            "expired": access["expired"],
+            "reconnect_required": access["reconnect_required"],
+        }
+        if access
+        else None,
     }
 
 
-def _meta_out(client: Client, settings: WebSettings) -> dict:
+def _meta_out(client: Client, settings: WebSettings, access: dict | None = None) -> dict:
     info = readiness(settings.oauth_redirect_uri)
-    connected = is_verified_link(client)
+    connected = bool(access["own_posts"]) if access else is_verified_link(client)
     user_notes: list[str] = []
     if not info.ready:
         user_notes.append(
@@ -3013,6 +3039,17 @@ def _meta_out(client: Client, settings: WebSettings) -> dict:
                 f"Laatst gekoppeld account: {last}. De toegang is niet meer geldig — koppel opnieuw.",
             )
     base = _client_out(client)
+    if access:
+        base["connected"] = bool(access["own_posts"])
+        base["status_label"] = access["status_label"]
+        base["access"] = {
+            "own_posts": access["own_posts"],
+            "insights": access["insights"],
+            "competitors": access["competitors"],
+            "can_refresh_from_stored_login": access["can_refresh_from_stored_login"],
+            "expired": access["expired"],
+            "reconnect_required": access["reconnect_required"],
+        }
     base.update(
         {
             "ready": info.ready,
@@ -3022,7 +3059,13 @@ def _meta_out(client: Client, settings: WebSettings) -> dict:
             if info.missing
             else [],
             "notes": user_notes,
-            "reconnect_label": "Opnieuw koppelen" if connected else "Facebook en Instagram koppelen",
+            "reconnect_label": (
+                "Toegang herstellen"
+                if access and access.get("can_refresh_from_stored_login")
+                else "Opnieuw koppelen"
+                if (access and access.get("reconnect_required")) or connected
+                else "Facebook en Instagram koppelen"
+            ),
             "page_name": client.meta_page_name,
             "ig_username": client.meta_ig_username,
         }

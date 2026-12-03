@@ -410,6 +410,65 @@ def delete_client(conn: sqlite3.Connection, client_id: int) -> dict[str, object]
     return summary
 
 
+def meta_access(conn: sqlite3.Connection, client: Client) -> dict:
+    """What this client can do. Never includes token values."""
+    page_id = False
+    ig_id = False
+    page_token = False
+    user_token = False
+    secrets_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'client_meta_secrets'"
+    ).fetchone()
+    if secrets_table:
+        row = conn.execute(
+            """
+            SELECT c.meta_page_id, c.meta_ig_user_id, s.page_access_token, s.user_access_token
+            FROM clients c
+            LEFT JOIN client_meta_secrets s ON s.client_id = c.id
+            WHERE c.id = ?
+            """,
+            (client.client_id,),
+        ).fetchone()
+        if row is not None:
+            page_id = bool(str(row["meta_page_id"] or "").strip())
+            ig_id = bool(str(row["meta_ig_user_id"] or "").strip())
+            page_token = bool(str(row["page_access_token"] or "").strip())
+            user_token = bool(str(row["user_access_token"] or "").strip())
+    expires = client.meta_token_expires_at
+    expired = False
+    if expires:
+        try:
+            moment = datetime.fromisoformat(str(expires).replace("Z", "+00:00"))
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            expired = moment <= datetime.now(tz=timezone.utc)
+        except ValueError:
+            expired = False
+    own = bool(is_verified_link(client) and page_id and ig_id and page_token and not expired)
+    if own:
+        label = connection_label(client)
+    elif expired:
+        label = "Toegang verlopen — koppel opnieuw"
+    elif is_verified_link(client) and not page_token:
+        label = "Koppeling onvolledig — opnieuw koppelen"
+    else:
+        label = connection_label(client)
+    return {
+        "own_posts": own,
+        "insights": own,
+        "competitors": own,
+        "has_page_id": page_id,
+        "has_ig_id": ig_id,
+        "has_page_token": page_token,
+        "has_user_token": user_token,
+        "can_refresh_from_stored_login": bool(user_token and page_id and not own and not expired),
+        "expires_at": expires,
+        "expired": expired,
+        "status_label": label,
+        "reconnect_required": not own,
+    }
+
+
 def is_verified_link(client: Client) -> bool:
     """True only when Meta access was confirmed and stored for this client."""
     return bool(
