@@ -283,15 +283,16 @@ def _store_facebook(run, conn, get_json, client_id, account, token, item) -> boo
     )
     root = f"https://graph.facebook.com/{version}/{external_id}/insights"
     views, views_failed = _insights(run, get_json, root, token, "post_media_view")
+    reach, reach_failed = _insights(run, get_json, root, token, "post_impressions_unique")
     clicks, clicks_failed = _insights(run, get_json, root, token, "post_clicks")
     moment = _now()
     _apply_count(conn, client_id, post_id, "likes", _summary_count(item.get("likes")), "likes.summary", moment, False)
     _apply_count(conn, client_id, post_id, "comments", _summary_count(item.get("comments")), "comments.summary", moment, False)
     _apply_count(conn, client_id, post_id, "shares", _share_count(item.get("shares")), "shares.count", moment, False)
     _apply_named(conn, client_id, post_id, "views", views, "post_media_view", views_failed, moment)
+    _apply_named(conn, client_id, post_id, "reach", reach, "post_impressions_unique", reach_failed, moment)
     _apply_named(conn, client_id, post_id, "clicks", clicks, "post_clicks", clicks_failed, moment)
     apply_metric(conn, client_id, post_id, "saves", "unsupported", value=None, source_name="", measured_at=moment)
-    apply_metric(conn, client_id, post_id, "reach", "unsupported", value=None, source_name="", measured_at=moment)
     _store_facebook_comments(
         run,
         conn,

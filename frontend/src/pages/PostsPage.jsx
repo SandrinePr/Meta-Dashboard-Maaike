@@ -35,6 +35,12 @@ function PostFeedback({ clientId, post }) {
     <div className="card stack" style={{ marginTop: "0.75rem" }}>
       <strong>Feedback bij deze post</strong>
       <p style={{ margin: 0 }}>{text || "Nog geen feedback"}</p>
+      <div className="stat-line">
+        {STAT_COLUMNS.map(([key, label]) => (
+          <span key={key}>{label}: {metricText(metricValue(post, key))}</span>
+        ))}
+        <span>Totale interacties: {interactionTotal(post)}</span>
+      </div>
     </div>
   );
 }
@@ -54,8 +60,36 @@ function metricValue(post, name) {
 
 function metricText(value) {
   if (value === 0 || value === "0") return "0";
-  if (value == null || value === "") return "—";
+  if (value == null || value === "" || value === "not available") return "—";
   return String(value);
+}
+
+const STAT_COLUMNS = [
+  ["views", "Weergaven"],
+  ["reach", "Bereik"],
+  ["likes", "Likes"],
+  ["comments", "Reacties"],
+  ["shares", "Gedeeld"],
+  ["saves", "Opgeslagen"],
+  ["clicks", "Klikken"],
+];
+
+function interactionTotal(post) {
+  const values = ["likes", "comments", "shares", "saves"]
+    .map((name) => metricValue(post, name))
+    .map((value) => (value == null || value === "" || value === "not available" ? null : Number(value)))
+    .filter((value) => Number.isFinite(value));
+  return values.length ? String(values.reduce((sum, value) => sum + value, 0)) : "—";
+}
+
+function loadVisibleStats() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem("hamster-post-stat-columns") || "null");
+    if (!Array.isArray(saved)) return STAT_COLUMNS.map(([key]) => key);
+    return STAT_COLUMNS.map(([key]) => key).filter((key) => saved.includes(key));
+  } catch {
+    return STAT_COLUMNS.map(([key]) => key);
+  }
 }
 
 export default function PostsPage({
@@ -87,6 +121,8 @@ export default function PostsPage({
   const [importing, setImporting] = useState(false);
   const [preview, setPreview] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [visibleStats, setVisibleStats] = useState(loadVisibleStats);
+  const [columnsOpen, setColumnsOpen] = useState(false);
   const [importExportOpen, setImportExportOpen] = useState(false);
   const [draftQuery, setDraftQuery] = useState(initialQuery || "");
   const [filtersOpen] = useState(true);
@@ -427,6 +463,7 @@ export default function PostsPage({
             <button className="primary" type="button" onClick={() => setShowAdd(true)}>
               Post toevoegen
             </button>
+            <button className="secondary" type="button" onClick={() => setColumnsOpen((open) => !open)}>Kolommen</button>
             {showImportExportButton ? (
               <button
                 className={importExportOpen ? "primary" : "secondary"}
@@ -446,6 +483,26 @@ export default function PostsPage({
             </button>
             {fetchError ? <p className="banner error" style={{ margin: 0 }}>{fetchError}</p> : null}
             {fetchNotice ? <p className="hint" style={{ margin: 0 }}>{fetchNotice}</p> : null}
+          </div>
+        ) : null}
+        {columnsOpen ? (
+          <div className="row-actions wrap">
+            {STAT_COLUMNS.map(([key, label]) => (
+              <label key={key}>
+                <input
+                  type="checkbox"
+                  checked={visibleStats.includes(key)}
+                  onChange={() => {
+                    const next = visibleStats.includes(key)
+                      ? visibleStats.filter((item) => item !== key)
+                      : [...visibleStats, key];
+                    setVisibleStats(next);
+                    window.localStorage.setItem("hamster-post-stat-columns", JSON.stringify(next));
+                  }}
+                />
+                {label}
+              </label>
+            ))}
           </div>
         ) : null}
       </section>
@@ -733,18 +790,16 @@ export default function PostsPage({
                 <th>Format</th>
                 <th>Pijler</th>
                 <th>Hook</th>
-                <th>Bereik</th>
-                <th>Interacties</th>
+                {STAT_COLUMNS.filter(([key]) => visibleStats.includes(key)).map(([key, label]) => (
+                  <th key={key} className="num">{label}</th>
+                ))}
+                <th className="num">Totale interacties</th>
                 <th className="col-action"></th>
               </tr>
             </thead>
             <tbody>
               {filteredPosts.map((post) => {
                 const cells = post.cells || {};
-                const interactions = ["likes", "comments", "shares", "saves"]
-                  .map((name) => metricValue(post, name))
-                  .map((value) => (value == null || value === "" ? null : Number(value)))
-                  .filter((value) => Number.isFinite(value));
                 const caption = post.caption || cells.Tekst || post.permalink || "—";
                 return (
                   <tr key={post.id}>
@@ -754,8 +809,10 @@ export default function PostsPage({
                     <td>{cells.Contentformat && cells.Contentformat !== "not set" ? cells.Contentformat : "—"}</td>
                     <td>{cells.Contentpijler && cells.Contentpijler !== "not set" ? cells.Contentpijler : "—"}</td>
                     <td>{post.hook || cells.Hook || "—"}</td>
-                    <td>{metricText(metricValue(post, "reach"))}</td>
-                    <td>{interactions.length ? interactions.reduce((sum, value) => sum + value, 0) : "—"}</td>
+                    {STAT_COLUMNS.filter(([key]) => visibleStats.includes(key)).map(([key]) => (
+                      <td key={key} className="num">{metricText(metricValue(post, key))}</td>
+                    ))}
+                    <td className="num">{interactionTotal(post)}</td>
                     <td className="col-action">
                       <button
                         className="linkish"
@@ -774,17 +831,15 @@ export default function PostsPage({
           <div className="cards">
             {filteredPosts.map((post) => {
               const cells = post.cells || {};
-              const interactions = ["likes", "comments", "shares", "saves"]
-                .map((name) => metricValue(post, name))
-                .map((value) => (value == null || value === "" ? null : Number(value)))
-                .filter((value) => Number.isFinite(value));
               const caption = post.caption || cells.Tekst || post.permalink || "—";
               return (
                 <article className="card post-card" key={`card-${post.id}`}>
                   <strong>{post.published_label || cells.Publicatiedatum || "—"} · {post.platform_label || cells.Platform || post.platform || "—"}</strong>
                   <p>{caption}</p>
-                  <p>Bereik: {metricText(metricValue(post, "reach"))}</p>
-                  <p>Interacties: {interactions.length ? interactions.reduce((sum, value) => sum + value, 0) : "—"}</p>
+                  {STAT_COLUMNS.filter(([key]) => visibleStats.includes(key)).map(([key, label]) => (
+                    <p key={key}>{label}: {metricText(metricValue(post, key))}</p>
+                  ))}
+                  <p>Totale interacties: {interactionTotal(post)}</p>
                   <button
                     className="linkish"
                     type="button"
