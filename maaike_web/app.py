@@ -279,6 +279,9 @@ def create_app() -> FastAPI:
             from maaike.persist_remote import public_persist_status
 
             payload["persist"] = public_persist_status()
+            from maaike.token_vault import public_vault_status
+
+            payload["token_vault"] = public_vault_status()
         except Exception as exc:
             payload["persist"] = {
                 "enabled": False,
@@ -2600,9 +2603,11 @@ def create_app() -> FastAPI:
             with transaction() as conn:
                 _require_client(conn, client_id)
                 page_name = confirm_selected_page(conn, client_id, pending, option)
-                from maaike.token_vault import push_token_vault
+                from maaike.token_vault import push_token_vault, vault_failure_message, vault_is_durable
 
                 vault = push_token_vault(conn)
+                if not vault_is_durable(vault):
+                    raise MetaConnectError(vault_failure_message(vault))
         except MetaConnectError as exc:
             clear_pending(session_id)
             _remember_failure(client_id, exc, replace_verified=False)
@@ -2613,9 +2618,9 @@ def create_app() -> FastAPI:
         clear_pending(session_id)
         response = JSONResponse(
             {
-                "message": f"Gekoppeld met {page_name}.",
+                "message": f"Gekoppeld met {page_name}. De toegang is versleuteld opgeslagen.",
                 "connected": True,
-                "token_vault": vault.get("reason") or ("stored" if vault.get("pushed") else "local_only"),
+                "token_vault": "stored" if vault.get("pushed") else "unchanged",
             }
         )
         if cookie:

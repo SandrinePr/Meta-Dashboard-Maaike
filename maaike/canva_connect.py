@@ -327,12 +327,11 @@ def complete_oauth(conn, *, code: str, state: str) -> dict[str, Any]:
     )
     status = _store_tokens(conn, payload)
     log.info("Canva OAuth connected (scopes=%s, expires=%s)", status.get("scope"), status.get("expires_at"))
-    try:
-        from maaike.token_vault import push_token_vault
+    from maaike.token_vault import push_token_vault, vault_failure_message, vault_is_durable
 
-        push_token_vault(conn)
-    except Exception:
-        pass
+    vault = push_token_vault(conn)
+    if not vault_is_durable(vault):
+        raise CanvaAccessError(vault_failure_message(vault))
     return status
 
 
@@ -447,12 +446,11 @@ def refresh_access_token(conn, *, force: bool = False) -> str:
     except Exception as exc:  # noqa: BLE001
         raise CanvaAccessError(f"Canva tokenvernieuwing mislukt: {redact_secrets(str(exc))}") from exc
     _store_tokens(conn, payload)
-    try:
-        from maaike.token_vault import push_token_vault
+    from maaike.token_vault import push_token_vault, vault_failure_message, vault_is_durable
 
-        push_token_vault(conn)
-    except Exception:
-        pass
+    vault = push_token_vault(conn)
+    if not vault_is_durable(vault):
+        raise CanvaAccessError(vault_failure_message(vault))
     log.info("Canva access token refreshed (expires_in=%s)", payload.get("expires_in"))
     return str(payload["access_token"])
 

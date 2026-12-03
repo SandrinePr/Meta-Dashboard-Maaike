@@ -3,7 +3,16 @@ import sqlite3
 
 from maaike.data_transfer import SECRET_TABLES
 from maaike.repository import Client, meta_access
-from maaike.token_vault import apply_snapshot, decrypt_vault, encrypt_vault, snapshot
+from maaike.token_vault import apply_snapshot, decrypt_vault, encrypt_vault, snapshot, vault_failure_message, vault_is_durable
+
+
+def test_link_is_confirmed_only_when_the_vault_upload_succeeds():
+    assert vault_is_durable({"pushed": True})
+    assert vault_is_durable({"pushed": False, "reason": "unchanged"})
+    assert not vault_is_durable({"pushed": False, "reason": "upload_failed"})
+    message = vault_failure_message({"reason": "vault_key_missing"})
+    assert "niet bevestigd" in message
+    assert "vault_key_missing" in message
 
 
 def test_tokens_survive_restart_and_stay_out_of_export(monkeypatch, tmp_path):

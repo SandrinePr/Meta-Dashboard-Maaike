@@ -256,14 +256,20 @@ def restore_token_vault_if_missing(conn) -> dict[str, Any]:
     return {"restored": applied["clients"] > 0, "clients": applied["clients"]}
 
 
-def public_vault_status() -> dict[str, Any]:
-    return {
-        "configured": vault_key() is not None,
-        "stores": "encrypted Meta page/user tokens, account ids, expiry, requested scopes, and Canva tokens",
-        "plaintext_in_backup": False,
-        "figma": "FIGMA_TOKEN blijft een omgevingsvariabele en overleeft een herstart al.",
-    }
+def vault_is_durable(result: dict[str, Any]) -> bool:
+    return bool(result.get("pushed") or result.get("reason") == "unchanged")
 
+
+def vault_failure_message(result: dict[str, Any]) -> str:
+    reason = str(result.get("reason") or "upload_failed")
+    return (
+        "De koppeling is niet bevestigd. De versleutelde tokenkluis is niet bijgewerkt "
+        f"({reason}). Er is niets blijvend opgeslagen, zodat een herstart de koppeling "
+        "niet ongemerkt laat verdwijnen. Probeer de koppeling opnieuw."
+    )
+
+
+def public_vault_status() -> dict[str, Any]:
     return {
         "configured": vault_key() is not None,
         "stores": "encrypted Meta page/user tokens, account ids, expiry, requested scopes, and Canva tokens",
