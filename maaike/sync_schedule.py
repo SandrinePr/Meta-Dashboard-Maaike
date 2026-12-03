@@ -367,14 +367,22 @@ def _acquire(conn, moment: datetime, owner: str) -> bool:
     ensure_tables(conn)
     row = conn.execute("SELECT held_until FROM sync_lock WHERE id = 1").fetchone()
     held = _parse(row["held_until"]) if row else None
-    if held and held > moment:
+    if held and held > _moment(None):
         return False
-    until = (moment + timedelta(minutes=LOCK_MINUTES)).isoformat(timespec="seconds")
+    until = (_moment(None) + timedelta(minutes=LOCK_MINUTES)).isoformat(timespec="seconds")
     if row is None:
         conn.execute("INSERT INTO sync_lock (id, held_until, owner) VALUES (1, ?, ?)", (until, owner))
     else:
         conn.execute("UPDATE sync_lock SET held_until = ?, owner = ? WHERE id = 1", (until, owner))
+    conn.commit()
     return True
+
+
+def _renew(conn, owner: str) -> None:
+    """Keep the lock while work is still running. A dead process stops renewing."""
+    until = (_moment(None) + timedelta(minutes=LOCK_MINUTES)).isoformat(timespec="seconds")
+    conn.execute("UPDATE sync_lock SET held_until = ?, owner = ? WHERE id = 1", (until, owner))
+    conn.commit()
 
 
 def _release(conn) -> None:
@@ -427,7 +435,7 @@ def run_due_sync(
                 if result.get("error"):
                     raise RuntimeError(str(result["error"]))
                 _save_state(conn, key, moment, "done", reason, True)
-                conn.commit()
+                _renew(conn, owner)
                 fetched += 1
                 processed_clients += 1
                 notes.append(f"{client['name']}: posts en statistieken bijgewerkt")
@@ -452,7 +460,7 @@ def run_due_sync(
                 if result.get("error"):
                     raise RuntimeError(str(result["error"]))
                 _save_state(conn, key, moment, "done", "weekly", True)
-                conn.commit()
+                _renew(conn, owner)
                 crawled += 1
                 notes.append(f"@{username}: concurrent bijgewerkt")
             except Exception as exc:

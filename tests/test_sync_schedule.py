@@ -175,6 +175,21 @@ def test_one_competitor_per_wake_and_new_one_is_included(monkeypatch):
     assert crawled == [(1, "alfa"), (1, "beta")]
 
 
+def test_long_run_renews_the_lock(monkeypatch):
+    monkeypatch.setenv("ENABLE_SCHEDULER", "1")
+    conn = _db()
+    _client(conn, 1, "Red Rock", fetched="2026-11-01T00:00:00+01:00")
+    from maaike.sync_schedule import _parse
+
+    def fetch(_client_id):
+        row = conn.execute("SELECT held_until FROM sync_lock WHERE id = 1").fetchone()
+        assert _parse(row["held_until"]) > datetime.now().astimezone()
+        return {}
+
+    result = run_due_sync(conn, AMSTERDAM_SUNDAY, fetch_client=fetch, crawl_competitor=lambda *_: {})
+    assert result["accepted"] is True
+
+
 def test_second_trigger_while_locked_does_not_fetch(monkeypatch):
     monkeypatch.setenv("ENABLE_SCHEDULER", "1")
     conn = _db()
