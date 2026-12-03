@@ -585,6 +585,7 @@ def test_login_url_hides_the_secret_and_missing_config_cannot_connect(monkeypatc
     assert "client_id=1234567890123456" in url
     assert "client_secret" not in url
     assert "response_type=code" in url
+    assert "auth_type=rerequest" in url
     assert "pages_show_list" in url
     assert "instagram_manage_insights" in url
     assert "read_insights" in url
@@ -592,6 +593,7 @@ def test_login_url_hides_the_secret_and_missing_config_cannot_connect(monkeypatc
     monkeypatch.setenv("MAAIKE_META_LOGIN_CONFIG_ID", "999")
     configured = build_login_url(redirect_uri="http://127.0.0.1:8502/", state="7.nonce")
     assert "config_id=999" in configured
+    assert "auth_type=rerequest" in configured
     assert "scope=" not in configured
     assert "super-secret-value" not in configured
     monkeypatch.delenv("MAAIKE_META_APP_ID", raising=False)

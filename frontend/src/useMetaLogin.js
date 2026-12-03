@@ -19,7 +19,7 @@ export function useMetaLogin({
 }) {
   const [busy, setBusy] = useState("");
   const [sameTabUrl, setSameTabUrl] = useState("");
-  const [pageIndex, setPageIndex] = useState(0);
+  const [pageIndex, setPageIndex] = useState(null);
   const [linkPhase, setLinkPhase] = useState("idle"); // idle | linking | aborted
   const [attemptError, setAttemptError] = useState("");
   const popupRef = useRef(null);
@@ -138,6 +138,7 @@ export function useMetaLogin({
       linkingRef.current = true;
       setSameTabUrl("");
       setAttemptError("");
+      setPageIndex(null);
       setLinkPhase("linking");
       onError?.("");
       onClearMetaError?.();

@@ -897,7 +897,7 @@ export default function ClientSetupPage({
   }
 
   async function confirmPage() {
-    if (!activeId) return;
+    if (!activeId || pageIndex == null) return;
     setBusy("confirm");
     setLocalError("");
     try {

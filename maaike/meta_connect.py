@@ -161,6 +161,9 @@ def build_login_url(*, redirect_uri: str, state: str) -> str:
         "redirect_uri": ready.redirect_uri,
         "state": state,
         "response_type": "code",
+        # Ask Meta to open the page and permission screen again. Without this,
+        # a later login silently reuses the pages granted last time.
+        "auth_type": "rerequest",
     }
     config_id = os.getenv("MAAIKE_META_LOGIN_CONFIG_ID", "").strip()
     if config_id:

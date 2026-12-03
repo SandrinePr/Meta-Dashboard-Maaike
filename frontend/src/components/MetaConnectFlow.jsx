@@ -85,8 +85,8 @@ export default function MetaConnectFlow({
         {!compact ? <p className="step-label">Accounts kiezen</p> : null}
         <h3>Kies de accounts voor {client.name}</h3>
         <p className="hint">
-          Kies de Facebook-pagina met het professionele Instagram-account van deze klant. Andere
-          klanten blijven ongewijzigd.
+          Kies zelf de Facebook-pagina met het professionele Instagram-account van deze klant.
+          Er is niets vooraf geselecteerd. Andere klanten blijven ongewijzigd.
         </p>
         <p className="setup-status is-review">Controleren</p>
         {pages.empty ? (
@@ -134,7 +134,7 @@ export default function MetaConnectFlow({
           </div>
         ) : null}
         <div className="row-actions">
-          <button className="primary" type="button" disabled={!selectable.length || busy === "confirm"} onClick={onConfirm}>
+          <button className="primary" type="button" disabled={pageIndex == null || busy === "confirm"} onClick={onConfirm}>
             {busy === "confirm" ? "Bezig…" : "Deze koppeling bevestigen"}
           </button>
           <button className="secondary" type="button" disabled={Boolean(busy)} onClick={onCancel}>
