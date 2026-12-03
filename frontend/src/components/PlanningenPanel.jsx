@@ -4,6 +4,32 @@ import { api } from "../api.js";
 const STORAGE_KEY = "hamster-planning-order";
 const DEFAULT_ORDER = ["posts", "competitors", "trend"];
 
+function formatWhen(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("nl-NL", {
+    timeZone: "Europe/Amsterdam",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).formatToParts(date);
+  const pick = (type) => parts.find((part) => part.type === type)?.value || "";
+  return `${pick("day")} ${pick("month")} ${pick("year")} om ${pick("hour")}:${pick("minute")}`;
+}
+
+function statusLabel(item) {
+  if (item.skipped) return "Overgeslagen";
+  const raw = String(item.status || "").toLowerCase();
+  if (raw === "failed" || raw === "error") return "Mislukt";
+  if (raw === "done" || raw === "success") return "Afgerond";
+  if (!item.last_success_at) return "Nog niet gesynchroniseerd";
+  if (raw === "wacht op wekker") return "Wacht op de volgende ronde";
+  return "Bijgewerkt";
+}
+
 function loadOrder() {
   try {
     const raw = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "[]");
@@ -112,23 +138,25 @@ export default function PlanningenPanel({ client }) {
             <input type="time" value={timeDraft} onChange={(event) => setTimeDraft(event.target.value)} />
           ) : (
             sunday?.time || "09:00"
-          )} · volgende wekker {sunday?.next_run || "zondag 09:00"}</span>
+          )} · volgende wekker {formatWhen(sunday?.next_run) || "zondag 09:00"}</span>
         </div>
         <p className="hint" style={{ margin: 0 }}>{sunday?.execution_note}</p>
         <p className="hint" style={{ margin: 0 }}>{sunday?.message || "Nog nooit opgehaald"}{sunday?.scheduler_enabled ? " · automatische planning aan" : " · automatische planning uit"}</p>
         {(sunday?.items?.clients || []).map((item) => (
           <p key={`c-${item.id}`} className="hint" style={{ margin: 0 }}>
-            {item.name}: {item.skipped || item.status || "onbekend"}
-            {item.last_success_at ? ` · laatst gelukt ${item.last_success_at}` : " · nog niet gelukt"}
-            {item.due ? ` · volgende ${item.next}` : ""}
+            {item.name}: {statusLabel(item)}
+            {` · laatst gelukt ${formatWhen(item.last_success_at) || "—"}`}
+            {item.status === "failed" ? " · laatste poging mislukt" : ""}
+            {item.due ? ` · volgende ${formatWhen(item.next) || "de volgende ronde"}` : ""}
             {item.error ? ` · ${item.error}` : ""}
           </p>
         ))}
         {(sunday?.items?.competitors || []).map((item) => (
           <p key={`k-${item.client_id}-${item.username}`} className="hint" style={{ margin: 0 }}>
-            @{item.username}: {item.status || "onbekend"}
-            {item.last_success_at ? ` · laatst gelukt ${item.last_success_at}` : " · nog niet gelukt"}
-            {` · volgende ${item.next || "binnen 7 dagen"}`}
+            @{item.username}: {statusLabel(item)}
+            {` · laatst gelukt ${formatWhen(item.last_success_at) || "—"}`}
+            {item.status === "failed" ? " · laatste poging mislukt" : ""}
+            {` · volgende ${formatWhen(item.next) || "binnen 7 dagen"}`}
             {item.error ? ` · ${item.error}` : ""}
           </p>
         ))}

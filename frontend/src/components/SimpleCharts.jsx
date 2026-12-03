@@ -74,7 +74,7 @@ export function BarChart({ title, hint, rows, onPick }) {
           {rows.map((row) => {
             const body = (
               <>
-                <span>{row.label}</span>
+                <span className="bar-label">{row.label}</span>
                 <span className="bar-track">
                   <span
                     className="bar-fill"
@@ -86,7 +86,7 @@ export function BarChart({ title, hint, rows, onPick }) {
                     }}
                   />
                 </span>
-                <strong>{row.value == null ? "–" : formatCount(row.value)}</strong>
+                <strong className="bar-value">{row.value == null ? "–" : formatCount(row.value)}</strong>
               </>
             );
             return onPick ? (
