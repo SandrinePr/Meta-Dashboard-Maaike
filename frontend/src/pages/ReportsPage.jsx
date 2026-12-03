@@ -561,6 +561,9 @@ export default function ReportsPage({
             {r.is_mock ? (
               <span className="report-status-badge is-mock">Testresultaat, geen echt rapport</span>
             ) : null}
+            {r.status === "completed" && r.body_present === false ? (
+              <span className="report-status-badge is-generation_failed">Geen rapporttekst opgeslagen</span>
+            ) : null}
           </div>
           <div className="hint" style={{ marginTop: "0.25rem" }}>
             Opgeslagen op {formatReportDate(r.executed_at || r.prepared_at || r.updated_at)} · versie{" "}

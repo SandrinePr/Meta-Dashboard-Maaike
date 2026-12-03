@@ -271,6 +271,8 @@ def list_reports(
         row["can_review"] = bool(summary.get("can_review"))
         row["analysis_usable"] = bool(summary.get("analysis_usable"))
         row["review_execution_key"] = summary.get("execution_key") or ""
+        raw_body = str(row.get("body_json") or "").strip()
+        row["body_present"] = raw_body not in ("", "{}", "null")
         row["is_partial"] = bool(row.get("is_partial"))
         row["origin"] = origin_by_id.get(int(row["id"]), "")
         row["from_plan"] = row["origin"] in {"report_plan", "monthly_auto_1st"}

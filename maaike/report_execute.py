@@ -1288,9 +1288,31 @@ def execute_report(
             "not_linked_to_client_report": True,
             "not_web_research_complete": True if explicit_partial else (enable_search and not fully),
         }
-        status = "completed"
-        error_text = ""
-        usage_status = "completed"
+        prose = []
+        for block_name in ("six_answers", "chapters"):
+            block = validation.normalized.get(block_name)
+            if isinstance(block, dict):
+                prose.extend(str(value or "").strip() for value in block.values())
+        if row["report_type"] == "client" and not any(prose):
+            validation.usable = False
+            validation.user_message = (
+                validation.user_message
+                or "Het model gaf geen leesbare rapportsecties terug."
+            )
+        if validation.usable:
+            status = "completed"
+            error_text = ""
+            usage_status = "completed"
+        else:
+            body = failed_body_envelope(
+                label="Gemini-antwoord zonder leesbare secties — niet als geslaagd rapport",
+                raw_text=raw_model_text,
+                raw_parsed=parsed_json,
+                validation=validation,
+            )
+            status = "failed"
+            error_text = validation.user_message or "Geen leesbare rapporttekst."
+            usage_status = "failed"
     else:
         body = failed_body_envelope(
             label="Gemini-antwoord onbruikbaar — niet als geslaagd rapport",
