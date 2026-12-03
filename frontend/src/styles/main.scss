@@ -2545,7 +2545,7 @@ a.button.secondary {
 }
 
 .panel > .fit-page {
-  overflow: hidden;
+  overflow: auto;
   display: flex;
   flex-direction: column;
 }
@@ -2589,7 +2589,9 @@ th.col-action {
 }
 
 .reports-archive {
-  display: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
 }
 
 .month-switch {

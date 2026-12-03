@@ -544,8 +544,7 @@ export default function PostsPage({
             <div className="filter-chips" aria-label="Kanaal">
               {[
                 ["", "Alle"],
-                ["Instagram", "Instagram"],
-                ["Facebook", "Facebook"],
+                ...platformAvailability.map(([label]) => [label, label]),
               ].map(([value, label]) => (
                 <button
                   key={label}
