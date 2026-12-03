@@ -468,6 +468,12 @@ label.row-actions input[type="checkbox"],
   gap: 0.5rem;
 }
 
+.row-actions.setup-nav {
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 1.25rem;
+}
+
 code,
 .callback {
   display: block;

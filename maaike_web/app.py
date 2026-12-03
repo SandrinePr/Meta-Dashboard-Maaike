@@ -2917,7 +2917,7 @@ def _front_redirect(
     *,
     popup: bool = False,
 ) -> RedirectResponse:
-    query = "page=clients"
+    query = "page=client_setup&step=2"
     if client_id is not None:
         query += f"&client={client_id}"
     if error:

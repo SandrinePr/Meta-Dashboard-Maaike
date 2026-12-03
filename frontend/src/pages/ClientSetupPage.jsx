@@ -193,7 +193,12 @@ export default function ClientSetupPage({
   onOpenPrompts,
 }) {
   // Existing clients open on inrichting (prompts/doelen/links/concurrenten), not the name step.
-  const [step, setStep] = useState(isNew || !client ? 1 : 3);
+  const oauthReturn =
+    typeof window !== "undefined" &&
+    (new URLSearchParams(window.location.search).get("meta") === "choose" ||
+      Boolean(new URLSearchParams(window.location.search).get("meta_error")) ||
+      new URLSearchParams(window.location.search).get("step") === "2");
+  const [step, setStep] = useState(oauthReturn ? 2 : isNew || !client ? 1 : 3);
   const [strategyFocus, setStrategyFocus] = useState("doelgroep:0");
   const [name, setName] = useState(client?.name || "");
   const [clientId, setClientId] = useState(client?.id || null);
@@ -1448,13 +1453,6 @@ export default function ClientSetupPage({
               </button>
             ) : null}
           </form>
-          {activeId ? (
-            <div className="row-actions">
-              <button className="secondary" type="button" onClick={() => goToStep(2)}>
-                Volgende: koppelen
-              </button>
-            </div>
-          ) : null}
         </section>
       ) : null}
 
@@ -1497,20 +1495,11 @@ export default function ClientSetupPage({
               onConfirm={confirmPage}
               onCancel={cancelLogin}
               onRecheck={recheck}
-              onFetchPosts={onFetchPosts}
               onDisconnect={() => setDisconnectOpen(true)}
             />
           ) : (
             <p className="muted">Koppelstatus laden…</p>
           )}
-          <div className="row-actions">
-            <button className="secondary" type="button" onClick={() => goToStep(1)}>
-              Vorige
-            </button>
-            <button className="secondary" type="button" onClick={() => goToStep(3)} disabled={!activeId}>
-              Volgende: inhoud
-            </button>
-          </div>
         </section>
       ) : null}
 
@@ -1561,14 +1550,6 @@ export default function ClientSetupPage({
                 Bewerk feedbackprompt
               </button>
             ) : null}
-            <div className="row-actions">
-              <button className="secondary" type="button" onClick={() => moveStrategy(-1)}>
-                Vorige
-              </button>
-              <button className="primary" type="button" onClick={() => moveStrategy(1)}>
-                Volgende
-              </button>
-            </div>
           </div>
 
           {focus.panel === "design" ? (
@@ -2158,7 +2139,7 @@ export default function ClientSetupPage({
           ) : (
             <p className="banner">Alles wat verplicht is, staat klaar. Je kunt afronden.</p>
           )}
-          <div className="row-actions">
+          <div className="row-actions setup-nav">
             <button className="secondary" type="button" onClick={() => goToStep(3)}>
               Vorige
             </button>
@@ -2167,6 +2148,27 @@ export default function ClientSetupPage({
             </button>
           </div>
         </section>
+      ) : null}
+
+      {step < 4 ? (
+        <div className="row-actions setup-nav">
+          <button
+            className="secondary"
+            type="button"
+            onClick={() => (step === 3 ? moveStrategy(-1) : goToStep(step - 1))}
+            disabled={step === 1}
+          >
+            Vorige
+          </button>
+          <button
+            className="secondary"
+            type="button"
+            onClick={() => (step === 3 ? moveStrategy(1) : goToStep(step + 1))}
+            disabled={step < 3 && !activeId}
+          >
+            Volgende
+          </button>
+        </div>
       ) : null}
 
       {disconnectOpen ? (
