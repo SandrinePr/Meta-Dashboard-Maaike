@@ -497,7 +497,7 @@ def public_persist_status() -> dict[str, Any]:
             "free_tier_note": (
                 "Without a Render disk, SQLite is ephemeral. On boot: remote persist "
                 "restores first (when configured); HAMSTER seed only fills empty posts. "
-                "Meta tokens stay out of the backup — reconnect Meta after a wipe if Fetch is needed."
+                "Meta tokens stay out of the public backup. Encrypted copies live in a separate vault file."
             ),
         }
     except Exception as exc:

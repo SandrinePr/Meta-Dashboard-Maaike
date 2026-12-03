@@ -203,6 +203,12 @@ def create_app() -> FastAPI:
                 except Exception:
                     pass
                 try:
+                    from maaike.token_vault import restore_token_vault_if_missing
+
+                    restore_token_vault_if_missing(conn)
+                except Exception:
+                    pass
+                try:
                     from maaike.thumbnails import ensure_seed_thumbs_extracted
 
                     ensure_seed_thumbs_extracted()
@@ -2594,6 +2600,9 @@ def create_app() -> FastAPI:
             with transaction() as conn:
                 _require_client(conn, client_id)
                 page_name = confirm_selected_page(conn, client_id, pending, option)
+                from maaike.token_vault import push_token_vault
+
+                vault = push_token_vault(conn)
         except MetaConnectError as exc:
             clear_pending(session_id)
             _remember_failure(client_id, exc, replace_verified=False)
@@ -2603,7 +2612,11 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         clear_pending(session_id)
         response = JSONResponse(
-            {"message": f"Gekoppeld met {page_name}.", "connected": True}
+            {
+                "message": f"Gekoppeld met {page_name}.",
+                "connected": True,
+                "token_vault": vault.get("reason") or ("stored" if vault.get("pushed") else "local_only"),
+            }
         )
         if cookie:
             _set_cookie(response, cookie, settings)
