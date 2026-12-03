@@ -1711,47 +1711,86 @@ def create_app() -> FastAPI:
 
     @app.post("/api/clients/{client_id}/posts/manual", status_code=201)
     def create_manual_post(client_id: int, body: dict) -> dict:
-        from maaike.excel_import import extract_external_id, normalize_post_url
         from datetime import datetime, timezone
 
         platform_label = str((body or {}).get("platform_label") or (body or {}).get("platform") or "").strip()
         platform_key = str((body or {}).get("platform_key") or platform_label).strip().lower().replace(" ", "_")
         permalink = str((body or {}).get("permalink") or "").strip() or None
-        external_id = str((body or {}).get("external_id") or "").strip() or extract_external_id(
-            platform_key, permalink
-        )
+        external_id = str((body or {}).get("external_id") or "").strip()
+        if not external_id:
+            from maaike.excel_import import extract_external_id
+
+            external_id = extract_external_id(platform_key, permalink) or ""
         if not external_id:
             raise HTTPException(status_code=400, detail="Vul een bericht-URL of extern ID in.")
         published_at = str((body or {}).get("published_at") or datetime.now(tz=timezone.utc).date().isoformat())
         now = datetime.now(tz=timezone.utc).isoformat()
         with transaction() as conn:
             _require_client(conn, client_id)
-            cursor = conn.execute(
+            existing = conn.execute(
                 """
-                INSERT INTO posts (
-                    client_id, platform, external_id, published_at, content_kind, permalink,
-                    platform_label, source_origin
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'manual')
+                SELECT id FROM posts
+                WHERE client_id = ? AND platform = ? AND external_id = ?
                 """,
-                (
-                    client_id,
-                    platform_key,
-                    external_id,
-                    published_at,
-                    (body or {}).get("content_kind"),
-                    permalink or normalize_post_url(permalink),
-                    platform_label or None,
-                ),
-            )
-            post_id = int(cursor.lastrowid)
+                (client_id, platform_key, external_id),
+            ).fetchone()
+            if existing is not None:
+                post_id = int(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE posts
+                    SET published_at = ?, content_kind = ?, permalink = ?, platform_label = ?,
+                        caption = COALESCE(?, caption)
+                    WHERE id = ? AND client_id = ?
+                    """,
+                    (
+                        published_at,
+                        (body or {}).get("content_kind"),
+                        permalink,
+                        platform_label or None,
+                        (body or {}).get("caption"),
+                        post_id,
+                        client_id,
+                    ),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO posts (
+                        client_id, platform, external_id, published_at, content_kind, permalink,
+                        platform_label, caption, source_origin
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual')
+                    """,
+                    (
+                        client_id,
+                        platform_key,
+                        external_id,
+                        published_at,
+                        (body or {}).get("content_kind"),
+                        permalink,
+                        platform_label or None,
+                        (body or {}).get("caption"),
+                    ),
+                )
+                post_id = int(cursor.lastrowid)
             hook = str((body or {}).get("hook") or "")
-            conn.execute(
-                """
-                INSERT INTO post_editorial (post_id, format_id, pillar_id, hook, updated_at)
-                VALUES (?, NULL, NULL, ?, ?)
-                """,
-                (post_id, hook, now),
-            )
+            editorial = conn.execute(
+                "SELECT post_id FROM post_editorial WHERE post_id = ?",
+                (post_id,),
+            ).fetchone()
+            if editorial is None:
+                conn.execute(
+                    """
+                    INSERT INTO post_editorial (post_id, format_id, pillar_id, hook, updated_at)
+                    VALUES (?, NULL, NULL, ?, ?)
+                    """,
+                    (post_id, hook, now),
+                )
+            elif hook:
+                conn.execute(
+                    "UPDATE post_editorial SET hook = ?, updated_at = ? WHERE post_id = ?",
+                    (hook, now, post_id),
+                )
         return {"id": post_id}
 
     @app.post("/api/clients/{client_id}/excel/preview")
