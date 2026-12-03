@@ -16,6 +16,7 @@ const DELETE_KINDS = [
 
 export default function ClientsPage({
   clients = [],
+  clientsLoaded = true,
   selectedClientId = null,
   loadClients,
   onOpenClient,
@@ -76,7 +77,9 @@ export default function ClientsPage({
 
       {localError ? <p className="banner error">{localError}</p> : null}
 
-      {!clients.length ? (
+      {!clientsLoaded ? (
+        <p className="banner">Klanten laden…</p>
+      ) : !clients.length ? (
         <div className="card stack">
           <p className="banner">Er zijn nog geen klanten</p>
           <p className="hint">Voeg een klant toe om Meta te koppelen en het dashboard te gebruiken.</p>

@@ -233,6 +233,10 @@ def list_reports(
                prepared_at, executed_at, linked_trend_report_id, error_text, is_mock,
                created_at, updated_at,
                CASE
+                 WHEN body_json IS NULL OR trim(body_json) IN ('', '{{}}', 'null') THEN 0
+                 ELSE 1
+               END AS body_present,
+               CASE
                  WHEN json_valid(body_json) AND json_extract(body_json, '$.partial') IN (1, '1', 'true', 'True') THEN 1
                  WHEN json_valid(body_json) AND json_extract(body_json, '$.source_grounding.requires_human_review') IN (1, '1', 'true', 'True') THEN 1
                  ELSE 0
@@ -271,8 +275,7 @@ def list_reports(
         row["can_review"] = bool(summary.get("can_review"))
         row["analysis_usable"] = bool(summary.get("analysis_usable"))
         row["review_execution_key"] = summary.get("execution_key") or ""
-        raw_body = str(row.get("body_json") or "").strip()
-        row["body_present"] = raw_body not in ("", "{}", "null")
+        row["body_present"] = bool(row.get("body_present"))
         row["is_partial"] = bool(row.get("is_partial"))
         row["origin"] = origin_by_id.get(int(row["id"]), "")
         row["from_plan"] = row["origin"] in {"report_plan", "monthly_auto_1st"}

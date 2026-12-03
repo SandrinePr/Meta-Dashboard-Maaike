@@ -241,6 +241,7 @@ export default function App() {
   const [strategyTab, setStrategyTab] = useState("specialist");
   const [socialPeriod, setSocialPeriod] = useState("");
   const [clients, setClients] = useState([]);
+  const [clientsLoaded, setClientsLoaded] = useState(false);
   const [clientId, setClientId] = useState(null);
   const [session, setSession] = useState(null);
   const [totalsLoading, setTotalsLoading] = useState(false);
@@ -275,9 +276,14 @@ export default function App() {
   const [lastSyncMessage, setLastSyncMessage] = useState("");
 
   const loadClients = useCallback(async () => {
-    const payload = await api("/api/clients");
-    setClients(payload.clients || []);
-    return payload.clients || [];
+    try {
+      const payload = await api("/api/clients");
+      const next = payload.clients || [];
+      setClients(next);
+      return next;
+    } finally {
+      setClientsLoaded(true);
+    }
   }, []);
 
   const loadSession = useCallback(async () => {
@@ -620,7 +626,9 @@ export default function App() {
         <h2 className="app-brand">{APP_NAME}</h2>
         <div className="client-picker">
           <div className="client-picker-row">
-            {clients.length ? (
+            {!clientsLoaded ? (
+              <p className="muted">Klanten laden…</p>
+            ) : clients.length ? (
               <label className="client-select-label">
                 Klant
                 <select
@@ -654,6 +662,8 @@ export default function App() {
               <span className="badge badge-active">Actief</span>
               <span className="client-active-name">{selected.name}</span>
             </div>
+          ) : !clientsLoaded ? (
+            <p className="hint">Klanten laden…</p>
           ) : (
             <p className="hint">Geen klant geselecteerd. Open Alle klanten.</p>
           )}
@@ -781,6 +791,7 @@ export default function App() {
           {page === "client_settings" ? (
             <ClientsPage
               clients={clients}
+              clientsLoaded={clientsLoaded}
               selectedClientId={selected?.id || null}
               loadClients={loadClients}
               onOpenClient={openClientDashboard}
@@ -797,7 +808,11 @@ export default function App() {
             />
           ) : null}
 
-          {!selected && page !== "settings" && page !== "tech_admin" && page !== "client_settings" && page !== "client_setup" ? (
+          {!clientsLoaded && page !== "settings" && page !== "tech_admin" && page !== "client_settings" && page !== "client_setup" ? (
+            <p className="banner">Klanten laden…</p>
+          ) : null}
+
+          {clientsLoaded && !selected && page !== "settings" && page !== "tech_admin" && page !== "client_settings" && page !== "client_setup" ? (
             <div className="stack">
               <p className="banner">
                 Er is geen klant geselecteerd. Open <strong>Alle klanten</strong> via het tandwiel
