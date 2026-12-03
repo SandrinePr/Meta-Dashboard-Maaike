@@ -698,7 +698,11 @@ export default function PostsPage({
           ) : (
             <>
               <strong>Nog geen posts voor {client.name}</strong>
-              <p style={{ margin: 0 }}>Haal de posts op met de knop hierboven.</p>
+              <p style={{ margin: 0 }}>
+                De accounts zijn gekoppeld, maar er staan nog geen berichten in HAMSTER. Gebruik
+                “Posts ophalen” om de eerste berichten binnen te halen. Tot die tijd zijn bereik en
+                interacties leeg, niet nul.
+              </p>
             </>
           )}
         </section>

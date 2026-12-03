@@ -9,6 +9,13 @@ const TABS = [
   ["performance", "Resultaten"],
 ];
 
+function usableDesignUrl(value, host) {
+  const url = String(value || "").trim();
+  if (!url.startsWith("https://") || !url.toLowerCase().includes(host)) return "";
+  if (/noaccess|placeholder|example\.test|zzzzzzzz/i.test(url)) return "";
+  return url;
+}
+
 function ClientPlanningLinks({ clientId, canEdit, onOpenSetup }) {
   const [links, setLinks] = useState(null);
   useEffect(() => {
@@ -22,8 +29,8 @@ function ClientPlanningLinks({ clientId, canEdit, onOpenSetup }) {
         const fields = strategy?.strategy_fields || {};
         const connection = figma?.connection || {};
         setLinks({
-          canva: String(fields.canva_strategy_url || fields.canva_url || "").trim(),
-          figma: String(connection.source_url || "").trim(),
+          canva: usableDesignUrl(fields.canva_strategy_url || fields.canva_url, "canva.com"),
+          figma: usableDesignUrl(connection.source_url, "figma.com"),
         });
       })
       .catch(() => {
