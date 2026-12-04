@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api.js";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { api, apiUrl } from "../api.js";
 import MetaConnectFlow from "../components/MetaConnectFlow.jsx";
 import { metaForDisplay } from "../metaLoginDisplay.js";
 import { dashboardClientsUrl, notifyMetaOauthResult } from "../oauthBridge.js";
 import { useMetaLogin } from "../useMetaLogin.js";
 
 const STEPS = [
-  { id: 1, title: "Klantgegevens", short: "Klantgegevens" },
-  { id: 2, title: "Accounts en links", short: "Accounts en links" },
-  { id: 3, title: "Doelen en strategie", short: "Doelen en strategie" },
-  { id: 4, title: "Controleren en goedkeuren", short: "Controleren" },
+  { id: 1, title: "Klantgegevens en accounts", short: "Klant en accounts" },
+  { id: 2, title: "Canva-onboarding", short: "Canva-onboarding" },
+  { id: 3, title: "Gegevens controleren", short: "Gegevens controleren" },
+  { id: 4, title: "Figma en afronden", short: "Figma en afronden" },
+];
+const FIGMA_PROGRESS = [
+  { label: "URL controleren.", pct: 20 },
+  { label: "Bestand openen.", pct: 55 },
+  { label: "Inhoud ophalen.", pct: 80 },
+  { label: "Gereed.", pct: 100 },
 ];
 
 const STRATEGY_FOCUS = [
@@ -17,7 +23,7 @@ const STRATEGY_FOCUS = [
     id: "doelgroep:0",
     tab: "Doelgroep",
     question: "Wie wil je bereiken?",
-    keys: ["bedrijfsomschrijving", "sectoren", "geografische_regio"],
+    keys: ["bedrijfsomschrijving", "doelgroep", "sectoren", "geografische_regio"],
   },
   {
     id: "doelgroep:1",
@@ -29,14 +35,14 @@ const STRATEGY_FOCUS = [
     id: "doelen:0",
     tab: "Doelen",
     question: "Wat wil je met de posts bereiken?",
-    keys: ["gewenste_socialresultaten", "platforms"],
+    keys: ["gewenste_socialresultaten", "korte_termijn_doelen", "lange_termijn_doelen", "platforms"],
   },
   { id: "doelen:1", tab: "Doelen", question: "Welk cijfer wil je halen?", keys: [], panel: "targets" },
   {
     id: "strategie:0",
     tab: "Strategie",
     question: "Wat maakt dit merk onderscheidend?",
-    keys: ["onderscheidend_vermogen", "frequentie_beperkingen"],
+    keys: ["onderscheidend_vermogen", "contentkeuzes", "frequentie_beperkingen"],
   },
   {
     id: "strategie:1",
@@ -50,6 +56,48 @@ const STRATEGY_FOCUS = [
 ];
 
 const STRATEGY_TABS = ["Doelgroep", "Doelen", "Strategie", "Schrijfstijl"];
+const REVIEW_GROUPS = [
+  { tab: "Bedrijfsinformatie", keys: ["bedrijfsomschrijving", "website", "sectoren", "geografische_regio", "producten_diensten", "contactpersonen"] },
+  { tab: "Doelgroep", keys: ["doelgroep"] },
+  { tab: "Doelen en KPI's", keys: ["gewenste_socialresultaten", "korte_termijn_doelen", "lange_termijn_doelen"] },
+  { tab: "Contentstrategie", keys: ["contentkeuzes"] },
+  { tab: "Tone of voice", keys: ["tone_of_voice"] },
+  { tab: "Platforms", keys: ["platforms"] },
+  { tab: "Contentpijlers", keys: ["contentpijlers"] },
+  { tab: "Publicatiefrequentie", keys: ["frequentie_beperkingen"] },
+  { tab: "Beschikbaar beeldmateriaal", keys: ["beschikbaar_beeld"] },
+  { tab: "Samenwerkingen", keys: ["tags_samenwerkingen"] },
+  { tab: "Concurrenten", keys: ["concurrenten"] },
+  { tab: "Overige relevante gegevens", keys: ["onderscheidend_vermogen", "reactiebeleid"] },
+];
+
+function GrowingText({ value, editing, placeholder, onChange }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const field = ref.current;
+    if (!field) return;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight}px`;
+  }, [value, editing]);
+  return (
+    <textarea
+      ref={ref}
+      className="grow-field"
+      rows={1}
+      readOnly={!editing}
+      value={value}
+      placeholder={placeholder}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  );
+}
+const PDF_PROGRESS = [
+  { label: "PDF uploaden.", pct: 15 },
+  { label: "Document uitlezen.", pct: 40 },
+  { label: "Gegevens analyseren.", pct: 70, estimate: true },
+  { label: "Gegevens klaarzetten.", pct: 90 },
+  { label: "Gereed.", pct: 100 },
+];
 
 /** Strategy answers that feed AI as this client's prompt context. */
 const CLIENT_PROMPT_KEYS = new Set([
@@ -113,11 +161,10 @@ function fillHint(label) {
 
 function dutchSaveError(exc) {
   const raw = String(exc?.message || exc || "").trim();
-  if (!raw) return "Opslaan lukte niet";
-  if (/failed to fetch|networkerror|load failed/i.test(raw)) {
-    return "Opslaan lukte niet";
+  if (!raw || /failed to fetch|networkerror|load failed/i.test(raw)) {
+    return "De verbinding met HAMSTER lukte niet. Controleer of de lokale server draait en probeer opnieuw.";
   }
-  return "Opslaan lukte niet";
+  return raw.length < 280 ? raw : "Opslaan lukte niet. Probeer het opnieuw.";
 }
 
 const AUTOSAVE_DELAY_MS = 800;
@@ -198,7 +245,7 @@ export default function ClientSetupPage({
     (new URLSearchParams(window.location.search).get("meta") === "choose" ||
       Boolean(new URLSearchParams(window.location.search).get("meta_error")) ||
       new URLSearchParams(window.location.search).get("step") === "2");
-  const [step, setStep] = useState(oauthReturn ? 2 : isNew || !client ? 1 : 3);
+  const [step, setStep] = useState(oauthReturn || isNew || !client ? 1 : 2);
   const [strategyFocus, setStrategyFocus] = useState("doelgroep:0");
   const [name, setName] = useState(client?.name || "");
   const [clientId, setClientId] = useState(client?.id || null);
@@ -218,6 +265,14 @@ export default function ClientSetupPage({
   const [importPreview, setImportPreview] = useState(null);
   const [importNote, setImportNote] = useState("");
   const [proposalDraft, setProposalDraft] = useState(null);
+  const [pdfPhase, setPdfPhase] = useState("");
+  const [nameWarning, setNameWarning] = useState("");
+  const [editingGroup, setEditingGroup] = useState("");
+  const [figmaPhase, setFigmaPhase] = useState("");
+  const [figmaPages, setFigmaPages] = useState([]);
+  const [figmaPage, setFigmaPage] = useState("");
+  const [setupComplete, setSetupComplete] = useState(false);
+  const nameChoiceRef = useRef(null);
   const [canvaImportHint, setCanvaImportHint] = useState("");
   const [canvaConnect, setCanvaConnect] = useState(null);
   const pdfInputRef = useRef(null);
@@ -338,6 +393,9 @@ export default function ClientSetupPage({
       setComparison(cmp);
 
       const fields = strat.strategy_fields || {};
+      const pages = [...new Set((fig.items || []).map((item) => item.page_name).filter(Boolean))];
+      setFigmaPages(pages);
+      setFigmaPage(String(fields.figma_focus_page || pages[0] || ""));
       const serverCanva = String(fields.canva_strategy_url || fields.canva_url || "").trim();
       const draftCanva = preserveDraft
         ? String(stored?.canvaUrl || canvaDraftRef.current || "").trim()
@@ -501,7 +559,7 @@ export default function ClientSetupPage({
     oauthSettledFromProps.current = true;
     if (metaChoice) {
       applyOauthReturn({ ok: true });
-      setStep(2);
+      setStep(1);
       refreshMeta()
         .then((payload) => {
           const first = payload?.pages?.selectable?.[0];
@@ -511,7 +569,7 @@ export default function ClientSetupPage({
       return;
     }
     applyOauthReturn({ ok: false, error: metaError });
-    setStep(2);
+    setStep(1);
   }, [popupReturn, metaChoice, metaError, applyOauthReturn, refreshMeta, reportError, setPageIndex]);
 
   const answers = strategy?.start_answers || {};
@@ -525,24 +583,22 @@ export default function ClientSetupPage({
   const competitors = (comparison?.competitors || [])
     .map((c) => (typeof c === "string" ? c : c.username || c.name || ""))
     .filter(Boolean);
-  const figmaConnected = Boolean(figma?.connection?.file_key);
+  const figmaConnected = Boolean(figma?.connection?.last_synced_at);
   const canvaFilled = Boolean(canvaUrl.trim());
-  const figmaFilled = Boolean(figmaConnected || figmaUrl.trim() || figmaKey.trim());
+  const figmaFilled = figmaConnected;
   const metaConnected = Boolean(meta?.connected);
   const nameOk = Boolean((name || "").trim()) && Boolean(activeId);
-  const strategyReady = Boolean(strategy) && missingRequired.length === 0;
+  const strategyReady = Boolean(strategy?.strategy_pdf?.available) && !proposalDraft;
 
   const checklist = useMemo(() => {
     const items = [
       {
         key: "name",
-        label: "Klantnaam",
+        label: "Klantgegevens",
         required: true,
         kind: nameOk ? "ready" : "todo",
         status: nameOk ? "Klaar" : "Nog invullen",
         detail: nameOk ? name.trim() : "Vul de klantnaam in.",
-        editor: "Jij vult de naam in.",
-        hamster: "HAMSTER bewaart de klant in de lijst.",
       },
       {
         key: "meta",
@@ -553,55 +609,36 @@ export default function ClientSetupPage({
         detail: metaConnected
           ? `${meta.page_name || "Facebook"}${meta.ig_username ? ` · @${meta.ig_username}` : ""}`
           : "Nog niet gekoppeld. Selecteren in de zijbalk telt niet als koppeling.",
-        editor: "Jij logt in bij Meta en kiest de juiste pagina en Instagram.",
-        hamster: "HAMSTER opent de Meta-login en bewaart de koppeling veilig op de server.",
+      },
+      {
+        key: "onboarding_pdf",
+        label: "Canva-onboarding-PDF",
+        required: true,
+        kind: strategy?.strategy_pdf?.available ? "ready" : "todo",
+        status: strategy?.strategy_pdf?.available ? "Klaar" : "Nog uploaden",
+        detail: strategy?.strategy_pdf?.filename || "Upload het onboardingdocument als PDF.",
       },
       {
         key: "strategy",
-        label: "Klantprompts & strategie",
+        label: "Strategie en klantcontext",
         required: true,
-        kind: strategyReady ? "ready" : "todo",
-        status: strategyReady ? "Klaar" : "Nog invullen",
+        kind: strategyReady ? "ready" : proposalDraft ? "review" : "todo",
+        status: strategyReady ? "Klaar" : proposalDraft ? "Controleren" : "Nog invullen",
         detail: strategyReady
-          ? "Verplichte klantprompts en strategievragen zijn ingevuld."
-          : `${missingRequired.length || requiredQuestions.length} verplichte vraag(en) open`,
-        editor: "Jij vult de context in die bij deze klant hoort (o.a. tone of voice).",
-        hamster: "HAMSTER bewaart dit als klantcontext voor AI — niet als algemene prompt.",
-      },
-      {
-        key: "targets",
-        label: "Doelen",
-        required: false,
-        kind: targets.length ? "ready" : "optional",
-        status: targets.length ? "Klaar" : "Optioneel",
-        detail: targets.length ? `${targets.length} doel(en)` : "Nog geen doelen toegevoegd.",
-        editor: "Jij zet meetbare doelen (optioneel).",
-        hamster: "HAMSTER bewaart doelen bij de klant.",
-      },
-      {
-        key: "canva",
-        label: "Canva-link",
-        required: false,
-        kind: canvaFilled ? "ready" : "optional",
-        status: canvaFilled ? "Klaar" : "Optioneel",
-        detail: canvaFilled
-          ? canvaUrl
-          : "Geen Canva-link. Optioneel — blokkeert afronden niet. Alleen de link wordt bewaard; Canva-inhoud wordt niet uitgelezen.",
-        editor: "Jij plakt de Canva-link (optioneel).",
-        hamster: "HAMSTER bewaart alleen de link. Velden invullen kan via PDF-export.",
+          ? "De gecontroleerde PDF-gegevens zijn opgeslagen."
+          : proposalDraft
+            ? "Het PDF-concept wacht op bevestiging."
+            : "Upload de onboarding-PDF en bevestig de gegevens.",
       },
       {
         key: "figma",
-        label: "Figma-link",
-        required: false,
-        kind: figmaFilled ? "ready" : "optional",
-        status: figmaFilled ? "Klaar" : "Optioneel",
+        label: "Figma-koppeling",
+        required: true,
+        kind: figmaFilled ? "ready" : "todo",
+        status: figmaFilled ? "Klaar" : "Nog koppelen",
         detail: figmaConnected
           ? figma.connection.file_name || figma.connection.file_key
-          : figmaUrl.trim() || figmaKey.trim() || "Geen Figma-koppeling. Optioneel — blokkeert afronden niet.",
-        editor: "Jij plakt de Figma-link of file key (optioneel).",
-        hamster:
-          "HAMSTER bewaart de Figma-koppeling. Je kunt voorstellen ophalen voor lege velden uit tekst/planning in Figma.",
+          : figmaUrl.trim() || figmaKey.trim() || "Nog geen Figma-koppeling.",
       },
       {
         key: "competitors",
@@ -610,10 +647,11 @@ export default function ClientSetupPage({
         kind: competitors.length ? "ready" : "optional",
         status: competitors.length ? "Klaar" : "Optioneel",
         detail: competitors.length
-          ? competitors.map((c) => `@${String(c).replace(/^@/, "")}`).join(", ")
-          : "Nog geen concurrenten.",
-        editor: "Jij voegt Instagram-concurrenten toe (optioneel).",
-        hamster: "HAMSTER bewaart de lijst onder Concurrenten.",
+          ? competitors.map((c) => {
+              const text = String(c).replace(/^@/, "");
+              return /^[a-z0-9._]+$/i.test(text) && !/\s/.test(text) ? `@${text}` : text;
+            }).join(", ")
+          : String(strategy?.strategy_fields?.concurrenten || "").trim() || "Nog geen concurrenten.",
       },
     ];
     return items;
@@ -625,6 +663,7 @@ export default function ClientSetupPage({
     missingRequired,
     requiredQuestions.length,
     strategyReady,
+    proposalDraft,
     targets,
     canvaFilled,
     canvaUrl,
@@ -640,19 +679,22 @@ export default function ClientSetupPage({
   const canFinish = blocking.length === 0;
 
   function stepStatus(stepId) {
-    if (stepId === 1) return nameOk ? { kind: "ready", label: "Klaar" } : { kind: "todo", label: "Nog invullen" };
-    if (stepId === 2) {
+    if (stepId === 1) {
+      if (!nameOk) return { kind: "todo", label: "Nog invullen" };
       if (metaConnected) return { kind: "ready", label: "Klaar" };
       if (meta?.pages) return { kind: "review", label: "Controleren" };
       return { kind: "todo", label: "Nog koppelen" };
     }
-    if (stepId === 3) {
-      const open = checklist.filter((i) => ["strategy", "targets", "canva", "figma", "competitors"].includes(i.key) && i.kind !== "ready");
-      if (!open.length) return { kind: "ready", label: "Klaar" };
-      if (open.some((i) => i.required)) return { kind: "todo", label: "Nog invullen" };
-      return { kind: "review", label: "Controleren" };
+    if (stepId === 2) {
+      return strategy?.strategy_pdf?.available
+        ? { kind: "ready", label: "Klaar" }
+        : { kind: "todo", label: "Nog uploaden" };
     }
-    return canFinish ? { kind: "ready", label: "Klaar" } : { kind: "review", label: "Controleren" };
+    if (stepId === 3) {
+      if (proposalDraft) return { kind: "review", label: "Controleren" };
+      return strategyReady ? { kind: "ready", label: "Klaar" } : { kind: "todo", label: "Nog controleren" };
+    }
+    return canFinish ? { kind: "ready", label: "Klaar" } : { kind: "todo", label: "Nog afronden" };
   }
 
   function currentDraftPayload() {
@@ -844,7 +886,7 @@ export default function ClientSetupPage({
       setName(created.name);
       await loadClients();
       chooseClient(created.id);
-      setStep(2);
+      setStep(1);
       setSaveStatus("saved");
       const notice = created.already_exists
         ? `“${created.name}” stond er al. Je gaat verder met die klant.`
@@ -860,7 +902,7 @@ export default function ClientSetupPage({
       if (match) {
         setClientId(match.id);
         chooseClient(match.id);
-        setStep(2);
+        setStep(1);
         setSaveStatus("saved");
         const notice = `“${match.name}” is aangemaakt. Je gaat verder met die klant.`;
         setLocalNotice(notice);
@@ -887,14 +929,14 @@ export default function ClientSetupPage({
 
   function openStrategy(focusId) {
     setStrategyFocus(focusId);
-    goToStep(3);
+    goToStep(2);
   }
 
   function moveStrategy(delta) {
     const index = STRATEGY_FOCUS.findIndex((item) => item.id === strategyFocus);
     const next = STRATEGY_FOCUS[index + delta];
     if (!next) {
-      goToStep(delta < 0 ? 2 : 4);
+      goToStep(delta < 0 ? 1 : 3);
       return;
     }
     if (activeId) flushAutosave().catch(() => {});
@@ -969,11 +1011,19 @@ export default function ClientSetupPage({
   }
 
   function setAnswer(key, value) {
-    const start_answers = { ...(strategy?.start_answers || {}), [key]: value };
+    const questionKeys = new Set((strategy?.questions || questions || []).map((item) => item.key));
+    const inAnswers = questionKeys.has(key) || key in (strategy?.start_answers || {});
+    const start_answers = inAnswers
+      ? { ...(strategy?.start_answers || {}), [key]: value }
+      : { ...(strategy?.start_answers || {}) };
+    const strategy_fields = inAnswers
+      ? { ...(strategy?.strategy_fields || {}) }
+      : { ...(strategy?.strategy_fields || {}), [key]: value };
     answersDraftRef.current = start_answers;
     const next = {
       ...strategy,
       start_answers,
+      strategy_fields,
       missing_required: computeMissingRequired(start_answers, strategy?.questions || questions),
     };
     strategyRef.current = next;
@@ -984,33 +1034,62 @@ export default function ClientSetupPage({
   async function previewPdfImport(file) {
     if (!activeId || !file) return;
     setBusy("import");
+      setPdfPhase("PDF uploaden.");
     setLocalError("");
     setImportNote("");
     setCanvaImportHint("");
     try {
       const body = new FormData();
       body.append("file", file);
+      setPdfPhase("Document uitlezen.");
+      window.setTimeout(() => {
+        setPdfPhase((current) => (current === "Document uitlezen." ? "Gegevens analyseren." : current));
+      }, 700);
       const preview = await api(`/api/clients/${activeId}/strategy/import/pdf-preview`, {
         method: "POST",
         body,
         raw: true,
       });
       setImportPreview(preview);
-      const unreadable = preview.content_extracted
-        ? preview.missing || []
-        : ["PDF-inhoud kon niet worden gelezen"];
-      setImportNote(
-        preview.content_extracted
-          ? `PDF gelezen. Voorstellen voor lege velden klaar ter controle. Niet gevonden: ${
-              (unreadable || []).slice(0, 8).join(" · ") || "geen"
-            }.`
-          : "Deze bron kon niet worden uitgelezen. Vul handmatig in of exporteer opnieuw als tekst-PDF.",
-      );
+      const haystack = `${preview.excerpt || ""} ${preview.filename || ""}`.toLowerCase().replace(/\s+/g, "");
+      const clientName = String(nameDraftRef.current || name || "").trim();
+      const compactName = clientName.toLowerCase().replace(/\s+/g, "");
+      if (compactName.length >= 3 && haystack && !haystack.includes(compactName)) {
+        setPdfPhase("Gegevens analyseren.");
+        const proceed = await new Promise((resolve) => {
+          nameChoiceRef.current = resolve;
+          setNameWarning(clientName);
+        });
+        setNameWarning("");
+        nameChoiceRef.current = null;
+        if (!proceed) {
+          setLocalNotice("PDF bewaard. De gegevens zijn niet klaargezet.");
+          return;
+        }
+      }
+      setPdfPhase("Gegevens analyseren.");
+      setPdfPhase("Gegevens klaarzetten.");
+      const payload = await api(`/api/clients/${activeId}/strategy/import/apply`, {
+        method: "POST",
+        body: {
+          proposed: preview.proposed,
+          preserve_manual: true,
+          stage_only: true,
+          source_kind: preview.source_kind || "strategy_pdf",
+          filename: preview.filename || "",
+          file_ref: preview.file_ref || "",
+        },
+      });
+      setProposalDraft(payload.pending_proposal || null);
+      setStrategy((cur) => ({ ...(cur || {}), ...payload }));
+      setPdfPhase("Gereed.");
+      setLocalNotice("De gegevens staan klaar. Controleer en bevestig ze in de laatste stap.");
     } catch (exc) {
       setLocalError(dutchSaveError(exc));
       setImportPreview(null);
     } finally {
       setBusy("");
+      setPdfPhase((current) => (current === "Gereed." ? current : ""));
     }
   }
 
@@ -1163,6 +1242,47 @@ export default function ClientSetupPage({
     });
   }
 
+  function setReviewGroup(group, value) {
+    const fieldKeys = new Set([
+      "doelgroep",
+      "contentkeuzes",
+      "contentpijlers",
+      "concurrenten",
+      "korte_termijn_doelen",
+      "lange_termijn_doelen",
+      "contactpersonen",
+      "tags_samenwerkingen",
+      "reactiebeleid",
+    ]);
+    const primary = group.keys[0];
+    if (proposalDraft) {
+      setProposalDraft((cur) => {
+        if (!cur) return cur;
+        const start = { ...(cur.start_answers || {}) };
+        const fields = { ...(cur.strategy_fields || {}) };
+        group.keys.forEach((key, index) => {
+          const next = index === 0 ? value : "";
+          if (fieldKeys.has(key)) fields[key] = next;
+          else start[key] = next;
+        });
+        return { ...cur, start_answers: start, strategy_fields: fields };
+      });
+      return;
+    }
+    const start = { ...(strategy?.start_answers || {}) };
+    const fields = { ...(strategy?.strategy_fields || {}) };
+    group.keys.forEach((key, index) => {
+      const next = index === 0 ? value : "";
+      if (fieldKeys.has(key)) fields[key] = next;
+      else start[key] = next;
+    });
+    const next = { ...strategy, start_answers: start, strategy_fields: fields };
+    answersDraftRef.current = start;
+    strategyRef.current = next;
+    setStrategy(next);
+    markDirtyAndSchedule();
+  }
+
   function setProposalField(key, value) {
     setProposalDraft((cur) => {
       if (!cur) return cur;
@@ -1193,6 +1313,7 @@ export default function ClientSetupPage({
       strategyRef.current = next;
       setStrategy(next);
       setProposalDraft(null);
+      setStep(4);
       writeStoredDraft(activeId, {
         start_answers: next.start_answers,
         canvaUrl: canvaDraftRef.current,
@@ -1288,10 +1409,53 @@ export default function ClientSetupPage({
     }
   }
 
+  async function connectFigma() {
+    if (!activeId) return;
+    const resolved = resolveFigma(figmaUrl, figmaKey);
+    if (!resolved.key) {
+      setLocalError("Plak de Figma-URL van het planningbestand.");
+      return;
+    }
+    setBusy("figma");
+    setLocalError("");
+    setFigmaPhase("URL controleren.");
+    try {
+      await api(`/api/clients/${activeId}/figma-planning/connection`, {
+        method: "PUT",
+        body: { file_key: resolved.key, file_name: "", source_url: resolved.url },
+      });
+      setFigmaPhase("Bestand openen.");
+      window.setTimeout(() => {
+        setFigmaPhase((current) => (current === "Bestand openen." ? "Inhoud ophalen." : current));
+      }, 600);
+      const synced = await api(`/api/clients/${activeId}/figma-planning/sync`, { method: "POST", body: {} });
+      const pages = [...new Set((synced.items || []).map((item) => item.page_name).filter(Boolean))];
+      setFigmaPages(pages);
+      const page = figmaPage && pages.includes(figmaPage) ? figmaPage : pages[0] || "";
+      setFigmaPage(page);
+      if (page) {
+        const nextFields = { ...(strategyRef.current?.strategy_fields || {}), figma_focus_page: page };
+        strategyRef.current = { ...(strategyRef.current || {}), strategy_fields: nextFields };
+        setStrategy(strategyRef.current);
+      }
+      setFigma({ connection: synced.connection, items: synced.items || [] });
+      figmaKeyDraftRef.current = resolved.key;
+      figmaUrlDraftRef.current = resolved.url || synced.connection?.source_url || "";
+      setFigmaKey(figmaKeyDraftRef.current);
+      setFigmaUrl(figmaUrlDraftRef.current);
+      setFigmaPhase("Gereed.");
+    } catch (exc) {
+      setFigmaPhase("");
+      setLocalError(dutchSaveError(exc));
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function finishSetup() {
     if (!canFinish) {
       setLocalError("Rond eerst de verplichte onderdelen af voordat je afrondt.");
-      setStep(blocking[0]?.key === "meta" ? 2 : blocking[0]?.key === "name" ? 1 : 3);
+      setStep(blocking[0]?.key === "meta" || blocking[0]?.key === "name" ? 1 : blocking[0]?.key === "figma" ? 4 : 2);
       return;
     }
     setBusy("finish");
@@ -1323,14 +1487,13 @@ export default function ClientSetupPage({
       clearStoredDraft(activeId);
       await loadClients();
       await reloadContent(activeId, { preserveDraft: false });
-      setLocalNotice("Inrichting afgerond. Je kunt alles later nog aanpassen.");
-      onNotice("Inrichting afgerond.");
-      onFinished?.();
+      setLocalNotice("");
+      setSetupComplete(true);
     } catch (exc) {
       setSaveStatus("error");
       setLocalError(dutchSaveError(exc));
       onError(dutchSaveError(exc));
-      setStep(3);
+      setStep(4);
     } finally {
       setBusy("");
     }
@@ -1456,10 +1619,10 @@ export default function ClientSetupPage({
         </section>
       ) : null}
 
-      {step === 2 ? (
+      {step === 1 ? (
         <section className="stack">
           <div className="card stack">
-            <h3>2. Facebook en Instagram koppelen</h3>
+            <h3>Facebook en Instagram koppelen</h3>
             <p className="hint">
               <strong>Jij doet:</strong> inloggen bij Meta en de juiste pagina + Instagram kiezen.
               <br />
@@ -1503,10 +1666,91 @@ export default function ClientSetupPage({
         </section>
       ) : null}
 
-      {step === 3 ? (
+      {step === 2 ? (
         <section className="stack">
           <div className="card stack">
-            <h3 style={{ margin: 0 }}>Doelen en strategie · {name || client?.name || "deze klant"}</h3>
+            <h3 style={{ margin: 0 }}>Canva-onboarding · {name || client?.name || "deze klant"}</h3>
+            <section className="card stack" id="setup-onboarding-pdf">
+              <div className="setup-block-head">
+                <h4>Canva-onboarding-PDF</h4>
+                <StatusPill
+                  kind={strategy?.strategy_pdf?.available ? "ready" : "todo"}
+                  label={strategy?.strategy_pdf?.available ? "Opgeslagen" : "Verplicht"}
+                />
+              </div>
+              <p className="hint">
+                Upload het onboardingdocument als PDF. AI vult alleen velden in die letterlijk in het
+                bestand staan. Je controleert de voorstellen voordat bestaande gegevens worden vervangen.
+              </p>
+              {strategy?.strategy_pdf?.filename ? (
+                <p>
+                  Bestand: <strong>{strategy.strategy_pdf.filename}</strong>
+                  {strategy.strategy_pdf.available ? " · opgeslagen" : " · nog niet beschikbaar"}
+                </p>
+              ) : (
+                <p className="hint">Nog geen PDF opgeslagen.</p>
+              )}
+              {pdfPhase ? (
+                <div className="stack">
+                  <div className="pdf-progress" aria-live="polite">
+                    {pdfPhase === "Gereed." ? <span aria-hidden="true">✓</span> : <span className="pdf-spin" aria-hidden="true" />}
+                    <div className="pdf-bar" aria-hidden="true">
+                      <span style={{ width: `${(PDF_PROGRESS.find((item) => item.label === pdfPhase) || PDF_PROGRESS[0]).pct}%` }} />
+                    </div>
+                    <span>
+                      {(PDF_PROGRESS.find((item) => item.label === pdfPhase) || PDF_PROGRESS[0]).pct}%
+                      {pdfPhase === "Gegevens analyseren." ? " · indicatie" : ""}
+                    </span>
+                  </div>
+                  <ol className="plain-list">
+                    {PDF_PROGRESS.map((item) => {
+                      const current = PDF_PROGRESS.findIndex((step) => step.label === pdfPhase);
+                      const index = PDF_PROGRESS.findIndex((step) => step.label === item.label);
+                      const done = index < current || pdfPhase === "Gereed.";
+                      const active = item.label === pdfPhase && pdfPhase !== "Gereed.";
+                      return (
+                        <li key={item.label}>
+                          {done ? "✓ " : active ? "… " : ""}
+                          {item.label}
+                          {active && item.estimate ? " (indicatie)" : ""}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+              ) : null}
+              <div className="row-actions wrap">
+                <label className="secondary file-btn">
+                  {strategy?.strategy_pdf?.available ? "Gegevens vernieuwen" : "PDF uploaden"}
+                  <input
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    hidden
+                    disabled={busy === "import" || !activeId}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) previewPdfImport(file);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                {strategy?.strategy_pdf?.available ? (
+                  <>
+                    <a className="button secondary" href={apiUrl(strategy.strategy_pdf.view_url)} target="_blank" rel="noreferrer">
+                      Bekijken
+                    </a>
+                    <a className="button secondary" href={apiUrl(strategy.strategy_pdf.download_url)}>
+                      Downloaden
+                    </a>
+                  </>
+                ) : null}
+              </div>
+              {pdfPhase === "Gereed." ? (
+                <p className="banner pdf-ready">Gereed. De gegevens staan klaar bij Controleren.</p>
+              ) : null}
+            </section>
+            {false ? (
+            <>
             <div className="filter-chips" role="tablist" aria-label="Onderdelen strategie">
               {STRATEGY_TABS.map((tab) => {
                 const first = STRATEGY_FOCUS.find((item) => item.tab === tab);
@@ -1537,7 +1781,7 @@ export default function ClientSetupPage({
                   {question.label}
                   <textarea
                     rows={4}
-                    value={answers[key] || ""}
+                    value={answers[key] || strategy?.strategy_fields?.[key] || ""}
                     onChange={(e) => setAnswer(key, e.target.value)}
                     onBlur={() => flushAutosave().catch(() => {})}
                     placeholder={question.short_question || ""}
@@ -1549,6 +1793,8 @@ export default function ClientSetupPage({
               <button className="linkish" type="button" onClick={onOpenPrompts}>
                 Bewerk feedbackprompt
               </button>
+            ) : null}
+            </>
             ) : null}
           </div>
 
@@ -2086,33 +2332,131 @@ export default function ClientSetupPage({
         </section>
       ) : null}
 
-      {step === 4 ? (
+      {step === 3 ? (
         <section className="card stack">
-          <h3>4. Gegevens controleren en afronden</h3>
+          <h3>3. Gegevens controleren</h3>
+          <p className="hint">
+            {proposalDraft
+              ? "Dit is het concept uit de PDF. Bestaande gegevens blijven staan tot je bevestigt."
+              : "Er staat nog geen PDF-concept klaar. Upload eerst de onboarding-PDF."}
+          </p>
           <div className="stack">
-            {STRATEGY_TABS.map((tab) => {
-              const items = STRATEGY_FOCUS.filter((item) => item.tab === tab);
-              const text = items
-                .flatMap((item) => item.keys)
-                .map((key) => String(answers[key] || "").trim())
-                .find(Boolean);
+            {REVIEW_GROUPS.map((group) => {
+              const source = proposalDraft
+                ? {
+                    ...(proposalDraft.start_answers || {}),
+                    ...(proposalDraft.strategy_fields || {}),
+                  }
+                : {
+                    ...(answers || {}),
+                    ...(strategy?.strategy_fields || {}),
+                  };
+              const text = group.keys
+                .map((key) => String(source[key] || "").trim())
+                .filter(Boolean)
+                .join("\n\n");
+              const shown = text || "Niet gevonden in de PDF";
+              const editing = editingGroup === group.tab;
               return (
-                <div key={tab} className="row-actions" style={{ justifyContent: "space-between" }}>
-                  <span>
-                    <strong>{tab}</strong>
-                    <span className="hint"> {text ? text.slice(0, 80) : "Nog leeg"}</span>
-                  </span>
-                  <button className="secondary" type="button" onClick={() => openStrategy(items[0].id)}>
-                    Wijzig
-                  </button>
+                <div key={group.tab} className="review-block">
+                  <div className="setup-block-head">
+                    <h4>{group.tab}</h4>
+                    <button
+                      className="secondary"
+                      type="button"
+                      aria-label={`${group.tab} aanpassen`}
+                      onClick={() => setEditingGroup(editing ? "" : group.tab)}
+                    >
+                      ✎
+                    </button>
+                  </div>
+                  <GrowingText
+                    value={editing ? text : shown}
+                    editing={editing}
+                    placeholder="Niet gevonden in de PDF"
+                    onChange={(value) => setReviewGroup(group, value)}
+                  />
                 </div>
               );
             })}
           </div>
-          <p className="hint">
-            Controleer wat jij nog moet doen, wat HAMSTER al klaarzet, en wat nog ontbreekt. Afronden
-            kan pas als alle verplichte onderdelen klaar zijn. Canva en Figma zijn optioneel.
-          </p>
+          {proposalDraft ? (
+            <div className="row-actions">
+              <button className="primary" type="button" disabled={busy === "proposal"} onClick={approveProposal}>
+                Gegevens bevestigen
+              </button>
+              <button className="secondary" type="button" disabled={busy === "proposal"} onClick={discardProposal}>
+                Concept niet gebruiken
+              </button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {step === 4 ? (
+        <section className="card stack">
+          <h3>4. Figma en afronden</h3>
+          <div className="setup-block-head">
+            <h4>Figma-koppeling</h4>
+            <StatusPill kind={figmaConnected ? "ready" : "todo"} label={figmaConnected ? "Uitgelezen" : "Verplicht"} />
+          </div>
+          <label>
+            Figma-URL
+            <input
+              value={figmaUrl}
+              onChange={(event) => {
+                figmaUrlDraftRef.current = event.target.value;
+                setFigmaUrl(event.target.value);
+                const resolved = resolveFigma(event.target.value, "");
+                if (resolved.key) {
+                  figmaKeyDraftRef.current = resolved.key;
+                  setFigmaKey(resolved.key);
+                }
+              }}
+              placeholder="https://www.figma.com/design/…"
+            />
+          </label>
+          {figmaPages.length ? (
+            <label>
+              Pagina in het bestand
+              <select
+                value={figmaPage}
+                onChange={(event) => {
+                  const page = event.target.value;
+                  setFigmaPage(page);
+                  const nextFields = { ...(strategy?.strategy_fields || {}), figma_focus_page: page };
+                  const next = { ...strategy, strategy_fields: nextFields };
+                  strategyRef.current = next;
+                  setStrategy(next);
+                  markDirtyAndSchedule();
+                }}
+              >
+                {figmaPages.map((page) => (
+                  <option key={page} value={page}>{page}</option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <div className="row-actions">
+            <button className="primary" type="button" disabled={busy === "figma" || !figmaUrl.trim()} onClick={connectFigma}>
+              {busy === "figma" ? "Figma ophalen…" : figmaConnected ? "Opnieuw ophalen" : "URL bevestigen en ophalen"}
+            </button>
+          </div>
+          {figmaPhase ? (
+            <div className="pdf-progress" aria-live="polite">
+              {figmaPhase === "Gereed." ? <span aria-hidden="true">✓</span> : <span className="pdf-spin" aria-hidden="true" />}
+              <div className="pdf-bar" aria-hidden="true">
+                <span style={{ width: `${(FIGMA_PROGRESS.find((item) => item.label === figmaPhase) || FIGMA_PROGRESS[0]).pct}%` }} />
+              </div>
+              <span>{(FIGMA_PROGRESS.find((item) => item.label === figmaPhase) || FIGMA_PROGRESS[0]).pct}%</span>
+            </div>
+          ) : null}
+          {figmaPhase === "Gereed." ? (
+            <p className="banner pdf-ready">
+              Figma is gekoppeld en uitgelezen
+              {figma?.connection?.file_name ? `: ${figma.connection.file_name}` : ""}.
+            </p>
+          ) : null}
           <div className="setup-checklist">
             {checklist.map((item) => (
               <article key={item.key} className="setup-check-item">
@@ -2124,25 +2468,16 @@ export default function ClientSetupPage({
                   <StatusPill kind={item.kind} label={item.status} />
                 </div>
                 <p>{item.detail}</p>
-                <p className="hint">
-                  {item.editor}
-                  <br />
-                  {item.hamster}
-                </p>
               </article>
             ))}
           </div>
           {!canFinish ? (
-            <p className="banner warn-soft">
-              Nog niet afronden: {blocking.map((b) => b.label).join(", ")}.
-            </p>
+            <p className="banner warn-soft">Nog niet afronden: {blocking.map((item) => item.label).join(", ")}.</p>
           ) : (
-            <p className="banner">Alles wat verplicht is, staat klaar. Je kunt afronden.</p>
+            <p className="banner pdf-ready">Alles wat verplicht is, staat klaar.</p>
           )}
           <div className="row-actions setup-nav">
-            <button className="secondary" type="button" onClick={() => goToStep(3)}>
-              Vorige
-            </button>
+            <button className="secondary" type="button" onClick={() => goToStep(3)}>Vorige</button>
             <button className="primary" type="button" disabled={!canFinish || busy === "finish"} onClick={finishSetup}>
               {busy === "finish" ? "Bezig…" : "Inrichting afronden"}
             </button>
@@ -2155,19 +2490,53 @@ export default function ClientSetupPage({
           <button
             className="secondary"
             type="button"
-            onClick={() => (step === 3 ? moveStrategy(-1) : goToStep(step - 1))}
+            onClick={() => goToStep(step - 1)}
             disabled={step === 1}
           >
             Vorige
           </button>
           <button
-            className="secondary"
+            className="primary"
             type="button"
-            onClick={() => (step === 3 ? moveStrategy(1) : goToStep(step + 1))}
-            disabled={step < 3 && !activeId}
+            onClick={() => goToStep(step + 1)}
+            disabled={(step === 1 && !activeId) || busy === "import"}
           >
             Volgende
           </button>
+        </div>
+      ) : null}
+
+      {setupComplete ? (
+        <div className="modal-backdrop" role="presentation">
+          <div className="modal-card" role="dialog" aria-modal="true">
+            <h2>Klantinrichting compleet</h2>
+            <p>De gegevens van {name || "deze klant"} zijn opgeslagen. Je kunt Klant inrichten later opnieuw openen zonder de koppelingen opnieuw te maken.</p>
+            <div className="row-actions">
+              <button className="primary" type="button" onClick={() => { setSetupComplete(false); onFinished?.(); }}>
+                Sluiten
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {nameWarning ? (
+        <div className="modal-backdrop" role="presentation">
+          <div className="modal-card" role="dialog" aria-modal="true">
+            <h2>PDF hoort mogelijk bij een andere klant</h2>
+            <p>
+              De tekst in deze PDF noemt <strong>{nameWarning}</strong> niet. De gegevens worden pas
+              opgeslagen als je ze bij Controleren bevestigt.
+            </p>
+            <div className="row-actions">
+              <button className="secondary" type="button" onClick={() => nameChoiceRef.current?.(false)}>
+                Annuleren
+              </button>
+              <button className="primary" type="button" onClick={() => nameChoiceRef.current?.(true)}>
+                Toch klaarzetten
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
 

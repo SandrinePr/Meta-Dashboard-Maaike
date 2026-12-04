@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api.js";
-import { postIso } from "../postMetrics.js";
-import PerformancePage from "./PerformancePage.jsx";
+import { api, apiUrl } from "../api.js";
 import PostsPage from "./PostsPage.jsx";
 
 const TABS = [
   ["all_posts", "Posts"],
-  ["performance", "Resultaten"],
 ];
 
 function usableDesignUrl(value, host) {
@@ -28,8 +25,9 @@ function ClientPlanningLinks({ clientId, canEdit, onOpenSetup }) {
         if (cancelled) return;
         const fields = strategy?.strategy_fields || {};
         const connection = figma?.connection || {};
+        const pdf = strategy?.strategy_pdf?.available ? strategy.strategy_pdf : null;
         setLinks({
-          canva: usableDesignUrl(fields.canva_strategy_url || fields.canva_url, "canva.com"),
+          pdf,
           figma: usableDesignUrl(connection.source_url, "figma.com"),
         });
       })
@@ -43,25 +41,21 @@ function ClientPlanningLinks({ clientId, canEdit, onOpenSetup }) {
   if (!links) return null;
   if (!links.canva && !links.figma && !canEdit) return null;
   return (
-    <section className="card row-actions wrap" aria-label="Planning en ontwerpen">
+    <section className="card row-actions wrap planning-links" aria-label="Planning en ontwerpen">
       <strong>Planning & ontwerpen</strong>
       {links.figma ? (
         <a className="secondary" href={links.figma} target="_blank" rel="noreferrer">
-          Open Figma-planning
+          Figma openen
         </a>
       ) : canEdit ? (
         <button className="secondary" type="button" onClick={onOpenSetup}>
           Figma-link toevoegen
         </button>
       ) : null}
-      {links.canva ? (
-        <a className="secondary" href={links.canva} target="_blank" rel="noreferrer">
-          Open Canva-ontwerp
+      {links.pdf?.download_url ? (
+        <a className="secondary" href={apiUrl(links.pdf.download_url)}>
+          Onboarding-PDF downloaden
         </a>
-      ) : canEdit ? (
-        <button className="secondary" type="button" onClick={onOpenSetup}>
-          Canva-link toevoegen
-        </button>
       ) : null}
     </section>
   );
@@ -394,8 +388,6 @@ export default function SocialPostsPage({
   const windowTotal = Number(logsWeekly?.posts_in_window_count ?? 0);
   const checkedCount = Number(logsWeekly?.checked_in_window_count ?? 0);
   const uncheckedPosts = logsWeekly?.unchecked_posts || [];
-  const adminDetailsCombined = topAdminDetail || channelStatus?.admin_error_detail || "";
-
   return (
     <div className="stack fit-page">
       {/* Status + hoofdactie staan in NextStepBanner; hier alleen fouten/notices. */}
@@ -478,27 +470,6 @@ export default function SocialPostsPage({
         </section>
       ) : null}
 
-      {adminDetailsCombined && canEdit ? (
-        <details>
-          <summary className="hint" style={{ cursor: "pointer" }}>
-            Technische foutdetails          </summary>
-          <pre
-            className="hint"
-            style={{
-              marginTop: "0.4rem",
-              padding: "0.6rem",
-              background: "rgba(16, 28, 44, 0.7)",
-              border: "1px solid rgba(242, 240, 236, 0.14)",
-              borderRadius: "0.4rem",
-              whiteSpace: "pre-wrap",
-              wordBreak: "break-word",
-            }}
-          >
-            {adminDetailsCombined}
-          </pre>
-        </details>
-      ) : null}
-
       {hideTopStatus ? null : (
         <div className="subnav-tabs" role="tablist" aria-label="Posts en resultaten">
           {TABS.map(([id, label]) => (
@@ -516,7 +487,7 @@ export default function SocialPostsPage({
         </div>
       )}
 
-      {tab === "all_posts" ? (
+      {tab === "all_posts" || tab === "performance" ? (
         <>
           {/* Wekelijkse controle (punt 19) */}
           {false ? <section className="card stack logs-weekly-card" style={{ gap: "0.85rem" }}>
@@ -823,8 +794,8 @@ export default function SocialPostsPage({
             focusPostId={internalFocus.id ?? focusPostId}
             focusSeq={internalFocus.seq}
             onClearFocus={onClearFocus}
-            initialDateFrom={postDrill?.from || logsFrom}
-            initialDateTo={postDrill?.to || logsTo}
+            initialDateFrom={postDrill?.from || ""}
+            initialDateTo={postDrill?.to || ""}
             initialPlatform={postDrill?.platform || ""}
             initialQuery={postDrill?.q || ""}
             initialContentSoort={postDrill?.contentSoort || ""}
@@ -842,33 +813,6 @@ export default function SocialPostsPage({
             showImportExportButton
           />
         </>
-      ) : null}
-
-      {tab === "performance" ? (
-        <PerformancePage
-          key={`perf-${client.id}`}
-          client={client}
-          selection={period}
-          onSelectionChange={handlePeriodChange}
-          onOpenCompetitors={onOpenCompetitors}
-          onOpenConnect={onOpenConnect}
-          onOpenPost={(postId, post) => {
-            const iso = postIso(post || {});
-            const key = iso.slice(0, 7);
-            const knownMonth = /^\d{4}-\d{2}$/.test(key);
-            if (knownMonth) {
-              setPeriod(key);
-              onPeriodChange?.(key);
-            }
-            selectTab("all_posts", { fromPost: !knownMonth });
-            onOpenPost?.(postId);
-          }}
-          onOpenFiltered={(drill) => onDrill?.(drill)}
-          onSynced={async () => {
-            await loadChannelAndWeekly(client.id);
-            await onSynced?.();
-          }}
-        />
       ) : null}
     </div>
   );

@@ -15,7 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-MAX_STRATEGY_PDF_BYTES = 15 * 1024 * 1024  # 15 MiB cap (fits GitHub Contents download_url + persist)
+MAX_STRATEGY_PDF_BYTES = 100 * 1024 * 1024
+BLOB_BACKUP_LIMIT = 20 * 1024 * 1024
 
 
 def _now() -> str:
@@ -54,6 +55,37 @@ def ensure_strategy_file_table(conn) -> None:
     )
 
 
+def strategy_pdf_dir(client_id: int) -> Path:
+    from maaike.config import project_root
+
+    folder = project_root() / "data" / "strategy_pdfs" / str(int(client_id))
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def strategy_pdf_path(client_id: int, file_ref: str) -> Path:
+    return strategy_pdf_dir(client_id) / f"{file_ref}.pdf"
+
+
+def _unlink_pdf(client_id: int, file_ref: str) -> None:
+    path = strategy_pdf_path(client_id, file_ref)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def save_strategy_pdf(
     conn,
     client_id: int,
@@ -66,7 +98,7 @@ def save_strategy_pdf(
     if not file_bytes:
         raise ValueError("Leeg PDF-bestand.")
     if len(file_bytes) > MAX_STRATEGY_PDF_BYTES:
-        raise ValueError("PDF is groter dan 15 MB. Exporteer een kleinere PDF.")
+        raise ValueError("Deze PDF is groter dan 100 MB.")
     if not bytes(file_bytes[:1024]).lstrip().startswith(b"%PDF"):
         raise ValueError("Dit bestand is geen geldige PDF.")
 
@@ -114,11 +146,14 @@ def save_strategy_pdf(
                 len(file_bytes),
                 digest,
                 next_status,
-                bytes(file_bytes),
+                bytes(file_bytes) if len(file_bytes) <= BLOB_BACKUP_LIMIT else b"",
                 now,
                 now,
             ),
         )
+
+    target = strategy_pdf_path(client_id, file_ref)
+    target.write_bytes(file_bytes)
 
     if next_status == "active":
         activate_strategy_pdf(conn, client_id, file_ref, filename=clean_name)
@@ -175,6 +210,13 @@ def activate_strategy_pdf(
         """,
         (clean_name, now, client_id, ref),
     )
+    old_refs = [
+        str(item["file_ref"])
+        for item in conn.execute(
+            "SELECT file_ref FROM client_strategy_files WHERE client_id = ? AND file_ref != ?",
+            (client_id, ref),
+        ).fetchall()
+    ]
     conn.execute(
         """
         DELETE FROM client_strategy_files
@@ -182,6 +224,8 @@ def activate_strategy_pdf(
         """,
         (client_id, ref),
     )
+    for old_ref in old_refs:
+        _unlink_pdf(client_id, old_ref)
     return {
         "file_ref": ref,
         "filename": clean_name,
@@ -222,17 +266,23 @@ def get_strategy_pdf(
             """,
             (client_id,),
         ).fetchone()
-    if row is None or not row["content"]:
+    if row is None:
         return None
+    content = bytes(row["content"] or b"")
+    if not content:
+        disk = strategy_pdf_path(client_id, str(row["file_ref"]))
+        if not disk.is_file():
+            return None
+        content = disk.read_bytes()
     return {
         "file_ref": str(row["file_ref"]),
         "filename": _safe_pdf_filename(str(row["filename"] or "strategie.pdf")),
         "mime_type": str(row["mime_type"] or "application/pdf"),
-        "byte_size": int(row["byte_size"] or len(row["content"])),
+        "byte_size": int(row["byte_size"] or len(content)),
         "sha256": str(row["sha256"] or ""),
         "status": str(row["status"] or "active"),
         "updated_at": row["updated_at"],
-        "content": bytes(row["content"]),
+        "content": content,
     }
 
 

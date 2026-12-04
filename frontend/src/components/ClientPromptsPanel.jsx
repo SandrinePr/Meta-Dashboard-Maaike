@@ -29,6 +29,8 @@ function blocksFromAnswers(answers) {
 export default function ClientPromptsPanel({ client, canEdit = true, onError }) {
   const [blocks, setBlocks] = useState([""]);
   const [systemPrompts, setSystemPrompts] = useState([]);
+  const [systemOriginal, setSystemOriginal] = useState([]);
+  const [systemSave, setSystemSave] = useState("idle");
   const [loading, setLoading] = useState(false);
   const [ready, setReady] = useState(false);
   const [saveStatus, setSaveStatus] = useState("idle");
@@ -46,6 +48,8 @@ export default function ClientPromptsPanel({ client, canEdit = true, onError }) 
       ]);
       setBlocks(blocksFromAnswers(strategy.start_answers || {}));
       setSystemPrompts(prompts.prompts || []);
+      setSystemOriginal(prompts.prompts || []);
+      setSystemSave("idle");
       setReady(true);
     } catch (exc) {
       onError?.(dutchSaveError(exc));
@@ -57,6 +61,7 @@ export default function ClientPromptsPanel({ client, canEdit = true, onError }) 
   useEffect(() => {
     setBlocks([""]);
     setSystemPrompts([]);
+    setSystemOriginal([]);
     load();
   }, [clientId, load]);
 
@@ -69,6 +74,31 @@ export default function ClientPromptsPanel({ client, canEdit = true, onError }) 
         .map((item) => `=== ${item.label} ===\n${item.body_text || ""}`)
         .join("\n\n");
   const preview = `${systemText}\n\nKlantinstructie voor feedback op posts:\n${clientText || "(geen klantinstructie)"}`;
+
+  async function saveSystem() {
+    if (!canEdit || !ready) return;
+    setSystemSave("saving");
+    try {
+      const changed = systemPrompts.filter((prompt) => {
+        const prior = systemOriginal.find((item) => item.prompt_key === prompt.prompt_key);
+        return (prior?.body_text || "") !== (prompt.body_text || "");
+      });
+      let latest = null;
+      for (const prompt of changed) {
+        latest = await api(`/api/prompt-settings/${prompt.prompt_key}`, {
+          method: "PUT",
+          body: { body_text: prompt.body_text || "" },
+        });
+      }
+      const next = latest?.prompts || systemPrompts;
+      setSystemPrompts(next);
+      setSystemOriginal(next);
+      setSystemSave("saved");
+    } catch (exc) {
+      setSystemSave("error");
+      onError?.(dutchSaveError(exc));
+    }
+  }
 
   async function save() {
     if (!clientId || !canEdit || !ready) return;
@@ -94,19 +124,25 @@ export default function ClientPromptsPanel({ client, canEdit = true, onError }) 
   }
 
   return (
-    <section className="stack" aria-label="Prompts van deze klant">
+    <section className="stack client-prompts" aria-label="Prompts van deze klant">
       <h3 style={{ margin: 0 }}>Prompts voor {client.name}</h3>
+      <div className="filter-chips">
+        <a className="chip" href="#prompt-klant">Klantinstructie</a>
+        <a className="chip" href="#prompt-systeem">Systeeminstructies</a>
+        <a className="chip" href="#prompt-preview">Volledige prompt</a>
+      </div>
       <p className="hint">
         De systeeminstructies zijn gelijk voor elke klant. De klantinstructie hieronder geldt alleen voor {client.name}
         en wordt bij de volgende postfeedback vóór de analyse gezet.
       </p>
-      <article className="card stack">
+      <article className="card stack" id="prompt-klant">
         <h3>Klantinstructie</h3>
         {blocks.map((block, index) => (
           <label key={index}>
             Instructie {index + 1}
             <textarea
-              rows={8}
+              className="prompt-fit prompt-optional"
+              rows={3}
               value={block}
               disabled={!canEdit || loading || !ready}
               onChange={(event) => {
@@ -116,15 +152,6 @@ export default function ClientPromptsPanel({ client, canEdit = true, onError }) 
                 setSaveStatus("idle");
               }}
             />
-            {canEdit ? (
-              <button
-                className="secondary"
-                type="button"
-                onClick={() => setBlocks(blocks.filter((_, item) => item !== index).concat(blocks.length === 1 ? [""] : []))}
-              >
-                Verwijderen
-              </button>
-            ) : null}
           </label>
         ))}
         {canEdit ? (
@@ -139,19 +166,38 @@ export default function ClientPromptsPanel({ client, canEdit = true, onError }) 
           </div>
         ) : null}
       </article>
-      <article className="card stack">
+      <article className="card stack" id="prompt-systeem">
         <h3>Systeeminstructies</h3>
         {systemPrompts.map((prompt) => (
           <label key={prompt.prompt_key}>
             {prompt.label}
             <span className="hint">{SYSTEM_USE[prompt.prompt_key] || prompt.description}</span>
-            <textarea rows={8} readOnly value={prompt.body_text || ""} />
+            <textarea
+              className="prompt-fit"
+              value={prompt.body_text || ""}
+              disabled={!canEdit || loading || !ready}
+              onChange={(event) => {
+                const next = systemPrompts.map((item) =>
+                  item.prompt_key === prompt.prompt_key ? { ...item, body_text: event.target.value } : item
+                );
+                setSystemPrompts(next);
+                setSystemSave("idle");
+              }}
+            />
           </label>
         ))}
+        {canEdit ? (
+          <div className="row-actions">
+            <button className="primary" type="button" disabled={!ready || systemSave === "saving"} onClick={saveSystem}>
+              {systemSave === "saving" ? "Bezig…" : "Systeeminstructies opslaan"}
+            </button>
+            {systemSave === "saved" ? <span className="hint">Opgeslagen</span> : null}
+          </div>
+        ) : null}
       </article>
       <details className="card stack">
-        <summary>Volledige prompt die de volgende postfeedback gebruikt</summary>
-        <textarea rows={14} readOnly value={preview} />
+        <summary id="prompt-preview">Volledige prompt die de volgende postfeedback gebruikt</summary>
+        <textarea className="prompt-fit" readOnly value={preview} />
       </details>
     </section>
   );

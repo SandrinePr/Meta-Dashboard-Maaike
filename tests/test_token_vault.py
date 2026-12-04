@@ -9,6 +9,7 @@ from maaike.token_vault import apply_snapshot, decrypt_vault, encrypt_vault, sna
 def test_link_is_confirmed_only_when_the_vault_upload_succeeds():
     assert vault_is_durable({"pushed": True})
     assert vault_is_durable({"pushed": False, "reason": "unchanged"})
+    assert vault_is_durable({"pushed": False, "reason": "persist_disabled"})
     assert not vault_is_durable({"pushed": False, "reason": "upload_failed"})
     message = vault_failure_message({"reason": "vault_key_missing"})
     assert "niet bevestigd" in message

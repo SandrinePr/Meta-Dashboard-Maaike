@@ -23,16 +23,17 @@ _FIELD_PATTERNS: list[tuple[str, str, str]] = [
     ("start_answers", "geografische_regio", r"(?i)geografisch|werkgebied|regio"),
     ("start_answers", "producten_diensten", r"(?i)producten?\s*/?\s*diensten|aanbod"),
     ("start_answers", "onderscheidend_vermogen", r"(?i)onderscheid|usp|positionering"),
-    ("start_answers", "gewenste_socialresultaten", r"(?i)social\s*doelen|gewenste social|kpi"),
+    ("start_answers", "gewenste_socialresultaten", r"(?i)social\s*doelen|gewenste social|doelstellingen|\bkpi"),
     ("start_answers", "platforms", r"(?i)\bplatforms?\b|kanalen"),
     ("start_answers", "tone_of_voice", r"(?i)tone of voice|huisstijl|schrijfstijl"),
     ("start_answers", "beschikbaar_beeld", r"(?i)beeldmateriaal|beschikbaar beeld|fotobank"),
     ("start_answers", "frequentie_beperkingen", r"(?i)frequentie|plaatsingsfrequentie|beperkingen"),
-    ("strategy_fields", "doelgroep", r"(?i)\bdoelgroep\b|target audience"),
+    ("strategy_fields", "doelgroep", r"(?i)doelgroepen|doelgroep|target audience"),
     ("strategy_fields", "concurrenten", r"(?i)concurrent"),
     ("strategy_fields", "korte_termijn_doelen", r"(?i)korte\s*termijn|short.?term"),
     ("strategy_fields", "lange_termijn_doelen", r"(?i)lange\s*termijn|long.?term"),
-    ("strategy_fields", "contentkeuzes", r"(?i)content(pijlers|keuzes)|pillars"),
+    ("strategy_fields", "contentkeuzes", r"(?i)content\s*strategie|contentstrategie|contentkeuzes"),
+    ("strategy_fields", "contentpijlers", r"(?i)contentpijlers|content\s*pijlers|\bpillars\b"),
     ("strategy_fields", "contactpersonen", r"(?i)contactpersoon|contactpersonen"),
     ("strategy_fields", "tags_samenwerkingen", r"(?i)\btags?\b|samenwerking|collab"),
     ("strategy_fields", "reactiebeleid", r"(?i)reactie|community.?beheer|moderatie"),
@@ -164,7 +165,7 @@ def _map_sections_to_fields(
             if heading_hit or body_hit:
                 target = start if bucket == "start_answers" else fields
                 if key not in target:
-                    target[key] = clean_body[:4000]
+                    target[key] = normalize_extracted_text(clean_body)[:4000]
     # Fallback: put preamble into bedrijfsomschrijving if empty (PDF strategy docs).
     if allow_preamble_fallback and "_preamble" in sections and "bedrijfsomschrijving" not in start:
         pre = sections["_preamble"].strip()
@@ -174,13 +175,48 @@ def _map_sections_to_fields(
 
 
 def extract_pdf_text(file_bytes: bytes) -> str:
+    return _read_pdf(io.BytesIO(file_bytes))["text"]
+
+
+def _shrink_image(raw: bytes) -> bytes | None:
+    """Keep one small JPEG for pages that have no text. Skip if Pillow is unavailable."""
+    if not raw or len(raw) > 8_000_000:
+        return None
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+    except Exception:
+        return raw if len(raw) <= 200_000 else None
+    try:
+        image = Image.open(BytesIO(raw))
+        image.thumbnail((1024, 1024))
+        out = BytesIO()
+        image.convert("RGB").save(out, format="JPEG", quality=60)
+    except Exception:
+        return None
+    data = out.getvalue()
+    return data if len(data) <= 250_000 else None
+
+
+def _read_pdf(source) -> dict[str, Any]:
+    """Read text page by page. Keep at most four small images from pages without text."""
     from pypdf import PdfReader
 
-    reader = PdfReader(io.BytesIO(file_bytes))
+    reader = PdfReader(source)
     parts: list[str] = []
+    images: list[bytes] = []
     for page in reader.pages:
-        parts.append(page.extract_text() or "")
-    return "\n".join(parts).strip()
+        text = page.extract_text() or ""
+        parts.append(text)
+        if len(text.strip()) >= 40 or len(images) >= 4:
+            continue
+        for image in list(getattr(page, "images", []) or [])[:1]:
+            small = _shrink_image(getattr(image, "data", b"") or b"")
+            if small:
+                images.append(small)
+            break
+    return {"text": "\n".join(parts).strip(), "images": images}
 
 
 def preview_canva_link(
@@ -440,14 +476,299 @@ def preview_figma_strategy(
     }
 
 
+_AI_ANSWER_KEYS = (
+    "website",
+    "bedrijfsomschrijving",
+    "sectoren",
+    "geografische_regio",
+    "producten_diensten",
+    "onderscheidend_vermogen",
+    "gewenste_socialresultaten",
+    "platforms",
+    "tone_of_voice",
+    "beschikbaar_beeld",
+    "frequentie_beperkingen",
+)
+_AI_FIELD_KEYS = (
+    "doelgroep",
+    "concurrenten",
+    "korte_termijn_doelen",
+    "lange_termijn_doelen",
+    "contentkeuzes",
+    "contentpijlers",
+    "contactpersonen",
+    "tags_samenwerkingen",
+    "reactiebeleid",
+)
+
+
+def normalize_extracted_text(value: str) -> str:
+    """Join visual line wraps from a PDF. Keep paragraphs, lists and short headings."""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = re.split(r"\n\s*\n", text)
+    cleaned: list[str] = []
+    for paragraph in paragraphs:
+        lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
+        if not lines:
+            continue
+        blocks: list[str] = []
+        buffer = ""
+        for line in lines:
+            starts_item = bool(re.match(r"^(?:[-•*]|\d+[.)])\s+\S", line))
+            starts_heading = len(line) <= 48 and line.endswith(":")
+            if not buffer or starts_item or starts_heading:
+                if buffer:
+                    blocks.append(buffer)
+                buffer = line
+                continue
+            if buffer.endswith("-") and line[:1].islower():
+                buffer = buffer[:-1] + line
+            else:
+                buffer = f"{buffer} {line}"
+        if buffer:
+            blocks.append(buffer)
+        cleaned.append("\n".join(blocks))
+    return "\n\n".join(cleaned).strip()
+
+
+def _value_is_in_source(value: str, source: str) -> bool:
+    folded = " ".join(source.casefold().split())
+    snippet = " ".join(str(value or "").casefold().split())
+    if len(snippet) < 12:
+        return False
+    words = re.findall(r"[a-zà-ÿ0-9]{5,}", snippet)
+    if len(words) < 3:
+        return snippet[:80] in folded
+    hits = sum(1 for word in words if word in folded)
+    return hits / len(words) >= 0.7
+
+
+_RETIRED_CLAUDE_MODELS = {
+    "claude-sonnet-4-5",
+    "claude-sonnet-4-5-20250929",
+    "claude-sonnet-4-20250514",
+}
+
+
+def _active_claude_model(status: dict[str, Any]) -> str:
+    model = str(status.get("model") or "").strip() or "claude-sonnet-5-5"
+    if model in _RETIRED_CLAUDE_MODELS:
+        return "claude-sonnet-5-5"
+    return model
+
+
+def _claude_message_body(status: dict[str, Any], content: Any) -> dict[str, Any]:
+    model = _active_claude_model(status)
+    body: dict[str, Any] = {
+        "model": model,
+        "max_tokens": 4000,
+        "messages": [{"role": "user", "content": content}],
+    }
+    if model == "claude-sonnet-5-5":
+        body["thinking"] = {"type": "between_tools"}
+    return body
+
+
+def suggest_fields_with_ai(text: str) -> dict[str, dict[str, str]]:
+    """Ask the existing Claude connection. Drop anything not literally present in the PDF text."""
+    from maaike.claude_analysis import claude_connection_status, resolve_claude_api_key
+
+    status = claude_connection_status()
+    if not status.get("configured"):
+        return {"start_answers": {}, "strategy_fields": {}}
+    resolved = resolve_claude_api_key()
+    import os
+    import requests
+
+    base = os.getenv("CLAUDE_API_BASE", "").strip() or "https://api.anthropic.com"
+    keys = list(_AI_ANSWER_KEYS) + list(_AI_FIELD_KEYS)
+    prompt = (
+        "Je deelt een Canva-onboarding in. De tekst kan door kolommen door elkaar staan. "
+        "Kies per sleutel de tekst die inhoudelijk bij dat onderwerp hoort, niet het dichtstbijzijnde fragment. "
+        "Antwoord met één JSON-object en alleen deze sleutels: "
+        + ", ".join(keys)
+        + ". Betekenis: website = url; bedrijfsomschrijving = wie het bedrijf is; "
+        "sectoren = branche; geografische_regio = werkgebied; producten_diensten = aanbod; "
+        "onderscheidend_vermogen = waarom dit merk anders is, geen locatielijst; "
+        "doelgroep = voor wie; gewenste_socialresultaten, korte_termijn_doelen en lange_termijn_doelen = doelen en KPI's; "
+        "contentkeuzes = contentstrategie; contentpijlers = de pijlers zelf; "
+        "tone_of_voice = schrijfstijl, geen Stories-planning; platforms = kanalen zoals Instagram of Facebook; "
+        "beschikbaar_beeld = beeldmateriaal; frequentie_beperkingen = hoe vaak er gepubliceerd wordt; "
+        "concurrenten = andere merken; tags_samenwerkingen = samenwerkingen; "
+        "contactpersonen = contact; reactiebeleid = reacties op comments. "
+        "Kopieer de zinnen uit de PDF. Zet een lege string als het onderwerp ontbreekt. Verzin niets.\n\n"
+        + text[:20000]
+    )
+    response = requests.post(
+        f"{str(base).rstrip('/')}/v1/messages",
+        headers={
+            "content-type": "application/json",
+            "x-api-key": resolved["key"],
+            "anthropic-version": "2023-06-01",
+        },
+        json=_claude_message_body(status, prompt),
+        timeout=45,
+    )
+    if response.status_code >= 400:
+        return {"start_answers": {}, "strategy_fields": {}}
+    body = response.json()
+    raw = "".join(part.get("text", "") for part in body.get("content") or [] if isinstance(part, dict))
+    return _parse_ai_fields(raw, source_text=text)
+
+
+def suggest_fields_from_document(file_bytes: bytes) -> dict[str, dict[str, str]]:
+    """Read a PDF without a text layer through the existing Claude connection."""
+    import base64
+
+    import requests
+
+    from maaike.claude_analysis import claude_connection_status, resolve_claude_api_key
+
+    status = claude_connection_status()
+    if not status.get("configured"):
+        raise ValueError(
+            "Deze PDF heeft geen leesbare tekstlaag en de AI-koppeling is niet beschikbaar."
+        )
+    resolved = resolve_claude_api_key()
+    keys = list(_AI_ANSWER_KEYS) + list(_AI_FIELD_KEYS)
+    prompt = (
+        "Lees alleen deze PDF. Antwoord met één JSON-object. Sleutels: "
+        + ", ".join(keys)
+        + ". Zet een sleutel op een lege string als die informatie niet in de PDF staat. Verzin niets."
+    )
+    base = __import__("os").getenv("CLAUDE_API_BASE", "").strip() or "https://api.anthropic.com"
+    response = requests.post(
+        f"{base.rstrip('/')}/v1/messages",
+        headers={
+            "content-type": "application/json",
+            "x-api-key": resolved["key"],
+            "anthropic-version": "2023-06-01",
+        },
+        json=_claude_message_body(
+            status,
+            [
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "application/pdf",
+                        "data": base64.b64encode(file_bytes).decode("ascii"),
+                    },
+                },
+                {"type": "text", "text": prompt},
+            ],
+        ),
+        timeout=90,
+    )
+    if response.status_code >= 400:
+        raise ValueError("De AI-koppeling kon deze PDF niet lezen. Probeer het opnieuw.")
+    body = response.json()
+    raw = "".join(part.get("text", "") for part in body.get("content") or [] if isinstance(part, dict))
+    return _parse_ai_fields(raw, source_text=None)
+
+
+def _parse_ai_fields(raw: str, source_text: str | None) -> dict[str, dict[str, str]]:
+    import json
+
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        return {"start_answers": {}, "strategy_fields": {}}
+    parsed = json.loads(raw[start : end + 1])
+    answers: dict[str, str] = {}
+    fields: dict[str, str] = {}
+    for key in _AI_ANSWER_KEYS:
+        value = str(parsed.get(key) or "").strip()
+        if value and (source_text is None or _value_is_in_source(value, source_text)):
+            answers[key] = normalize_extracted_text(value)
+    for key in _AI_FIELD_KEYS:
+        value = str(parsed.get(key) or "").strip()
+        if value and (source_text is None or _value_is_in_source(value, source_text)):
+            fields[key] = normalize_extracted_text(value)
+    return {"start_answers": answers, "strategy_fields": fields}
+
+
+def suggest_fields_with_images(images: list[bytes]) -> dict[str, dict[str, str]]:
+    """Send a few small page images, never the original PDF."""
+    import base64
+
+    import requests
+
+    from maaike.claude_analysis import claude_connection_status, resolve_claude_api_key
+
+    status = claude_connection_status()
+    if not status.get("configured") or not images:
+        return {"start_answers": {}, "strategy_fields": {}}
+    resolved = resolve_claude_api_key()
+    keys = list(_AI_ANSWER_KEYS) + list(_AI_FIELD_KEYS)
+    content: list[dict[str, Any]] = [
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(image).decode("ascii")},
+        }
+        for image in images[:4]
+    ]
+    content.append(
+        {
+            "type": "text",
+            "text": (
+                "Lees alleen deze pagina-afbeeldingen. Antwoord met één JSON-object. Sleutels: "
+                + ", ".join(keys)
+                + ". Lege string als het er niet staat. Verzin niets."
+            ),
+        }
+    )
+    base = __import__("os").getenv("CLAUDE_API_BASE", "").strip() or "https://api.anthropic.com"
+    response = requests.post(
+        f"{base.rstrip('/')}/v1/messages",
+        headers={
+            "content-type": "application/json",
+            "x-api-key": resolved["key"],
+            "anthropic-version": "2023-06-01",
+        },
+        json=_claude_message_body(status, content),
+        timeout=90,
+    )
+    if response.status_code >= 400:
+        return {"start_answers": {}, "strategy_fields": {}}
+    body = response.json()
+    raw = "".join(part.get("text", "") for part in body.get("content") or [] if isinstance(part, dict))
+    return _parse_ai_fields(raw, source_text=None)
+
+
 def preview_strategy_pdf(file_bytes: bytes, *, filename: str = "") -> dict[str, Any]:
     if not file_bytes:
         raise ValueError("Leeg PDF-bestand.")
-    text = extract_pdf_text(file_bytes)
+    if len(file_bytes) > 100_000_000:
+        raise ValueError("Deze PDF is groter dan 100 MB.")
+    if not file_bytes.startswith(b"%PDF"):
+        raise ValueError("Dit bestand is geen PDF. Kies een .pdf-bestand.")
+    read = _read_pdf(io.BytesIO(file_bytes))
+    text = read["text"]
+    sections: dict[str, str] = {}
     if not text:
-        raise ValueError("Geen tekst uit PDF gelezen (scan/beeld?). Exporteer als tekst-PDF.")
-    sections = _split_sections(text)
-    mapped = _map_sections_to_fields(sections)
+        ai = suggest_fields_with_images(read["images"]) if read["images"] else {"start_answers": {}, "strategy_fields": {}}
+        mapped = {
+            "start_answers": dict(ai.get("start_answers") or {}),
+            "strategy_fields": dict(ai.get("strategy_fields") or {}),
+        }
+        if not mapped["start_answers"] and not mapped["strategy_fields"]:
+            raise ValueError(
+                "Deze PDF bevat geen leesbare tekst. Exporteer hem vanuit Canva opnieuw als PDF met tekst."
+            )
+    else:
+        sections = _split_sections(text)
+        try:
+            ai = suggest_fields_with_ai(text)
+        except Exception:
+            ai = {"start_answers": {}, "strategy_fields": {}}
+        if ai.get("start_answers") or ai.get("strategy_fields"):
+            mapped = {
+                "start_answers": dict(ai.get("start_answers") or {}),
+                "strategy_fields": dict(ai.get("strategy_fields") or {}),
+            }
+        else:
+            mapped = _map_sections_to_fields(sections)
     filled = {**mapped["start_answers"], **mapped["strategy_fields"]}
     missing = [q["label"] for q in START_QUESTIONS if not mapped["start_answers"].get(q["key"])]
     field_sources = {
@@ -638,6 +959,16 @@ def approve_strategy_proposal(
 
     fields.pop("pending_proposal", None)
     fields["review_status"] = "concept"
+    competitor_text = str(fields.get("concurrenten") or "").strip()
+    if competitor_text:
+        from maaike.comparison_service import remember_brand_competitors
+
+        names = [
+            " ".join(part.split()).strip(" .,;")
+            for part in re.split(r"[,;\n•]+", competitor_text)
+            if part.strip()
+        ]
+        remember_brand_competitors(conn, client_id, names)
     return save_strategy(
         conn,
         client_id,

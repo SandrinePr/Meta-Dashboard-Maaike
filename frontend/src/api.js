@@ -4,10 +4,10 @@ const configured = String(import.meta.env.VITE_API_URL ?? "").trim();
 const isLocalhostApi = /^(https?:\/\/)?(127\.0\.0\.1|localhost)(:\d+)?$/i.test(
   configured.replace(/\/$/, ""),
 );
+// Local dev always uses the Vite server. A stale VITE_API_URL such as :8001 or :8011
+// would bypass the proxy and fail in the browser.
 export const API_URL = (
-  import.meta.env.PROD && (!configured || isLocalhostApi)
-    ? ""
-    : configured || "https://127.0.0.1:8000"
+  import.meta.env.DEV || !configured || isLocalhostApi ? "" : configured
 ).replace(/\/$/, "");
 
 export function apiUrl(path) {

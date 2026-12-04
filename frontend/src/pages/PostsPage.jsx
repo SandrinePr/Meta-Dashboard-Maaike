@@ -5,6 +5,37 @@ import PostAnalysisPanel from "../components/PostAnalysisPanel.jsx";
 import ResultCard from "../components/ResultCard.jsx";
 
 /** Normalize Publicatiedatum cells (ISO or DD-MM-YYYY) to YYYY-MM-DD for filters/sort. */
+function NoteFields({ clientId, post }) {
+  const feedback = post.latest_feedback || {};
+  const cells = post.cells || {};
+  const [insight, setInsight] = useState(feedback.insight_text || cells.Insight || "");
+  const [action, setAction] = useState(feedback.action_text || cells.Actie || "");
+  const [mark, setMark] = useState("");
+  useEffect(() => {
+    setInsight(feedback.insight_text || cells.Insight || "");
+    setAction(feedback.action_text || cells.Actie || "");
+  }, [feedback.insight_text, feedback.action_text, cells.Insight, cells.Actie]);
+  async function save() {
+    if (!insight.trim() && !action.trim()) return;
+    await api(`/api/clients/${clientId}/posts/${post.id}/analysis/insight`, {
+      method: "PATCH",
+      body: { insight_text: insight, action_text: action, provider: "Handmatig", model: "manual" },
+    });
+    setMark("✓");
+  }
+  return (
+    <>
+      <td>
+        <textarea className="cell-note" rows={2} value={insight} placeholder="Waarom gebeurt dit" onChange={(event) => setInsight(event.target.value)} onBlur={save} />
+      </td>
+      <td>
+        <textarea className="cell-note" rows={2} value={action} placeholder="Wat doen we de volgende keer anders" onChange={(event) => setAction(event.target.value)} onBlur={save} />
+        {mark ? <span className="hint"> {mark}</span> : null}
+      </td>
+    </>
+  );
+}
+
 function PostFeedback({ clientId, post }) {
   const [text, setText] = useState("");
   useEffect(() => {
@@ -121,8 +152,9 @@ export default function PostsPage({
   const [importing, setImporting] = useState(false);
   const [preview, setPreview] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [previewImage, setPreviewImage] = useState("");
+  const [formulaOpen, setFormulaOpen] = useState(false);
   const [visibleStats, setVisibleStats] = useState(loadVisibleStats);
-  const [columnsOpen, setColumnsOpen] = useState(false);
   const [importExportOpen, setImportExportOpen] = useState(false);
   const [draftQuery, setDraftQuery] = useState(initialQuery || "");
   const [filtersOpen] = useState(true);
@@ -427,15 +459,6 @@ export default function PostsPage({
     return error ? (
       <div className="stack">
         <p className="banner error">{error}</p>
-        {adminError ? (
-          <details>
-            <summary className="hint" style={{ cursor: "pointer" }}>
-              Technische foutdetails            </summary>
-            <pre className="hint" style={{ whiteSpace: "pre-wrap" }}>
-              {adminError}
-            </pre>
-          </details>
-        ) : null}
       </div>
     ) : (
       <p className="muted">Berichten van {client.name} laden…</p>
@@ -460,49 +483,16 @@ export default function PostsPage({
             </p>
           </div>
           <div className="row-actions wrap">
-            <button className="primary" type="button" onClick={() => setShowAdd(true)}>
-              Post toevoegen
-            </button>
-            <button className="secondary" type="button" onClick={() => setColumnsOpen((open) => !open)}>Kolommen</button>
-            {showImportExportButton ? (
-              <button
-                className={importExportOpen ? "primary" : "secondary"}
-                type="button"
-                onClick={() => setImportExportOpen((open) => !open)}
-              >
-                Excel
-              </button>
-            ) : null}
           </div>
         </div>
 
         {onFetchPosts ? (
           <div className="row-actions wrap" style={{ alignItems: "center" }}>
             <button className="primary" type="button" disabled={fetchingPosts} onClick={onFetchPosts}>
-              {fetchingPosts ? "Posts ophalen…" : "Posts ophalen"}
+              {fetchingPosts ? "Posts synchroniseren…" : "Posts synchroniseren"}
             </button>
             {fetchError ? <p className="banner error" style={{ margin: 0 }}>{fetchError}</p> : null}
             {fetchNotice ? <p className="hint" style={{ margin: 0 }}>{fetchNotice}</p> : null}
-          </div>
-        ) : null}
-        {columnsOpen ? (
-          <div className="row-actions wrap">
-            {STAT_COLUMNS.map(([key, label]) => (
-              <label key={key}>
-                <input
-                  type="checkbox"
-                  checked={visibleStats.includes(key)}
-                  onChange={() => {
-                    const next = visibleStats.includes(key)
-                      ? visibleStats.filter((item) => item !== key)
-                      : [...visibleStats, key];
-                    setVisibleStats(next);
-                    window.localStorage.setItem("hamster-post-stat-columns", JSON.stringify(next));
-                  }}
-                />
-                {label}
-              </label>
-            ))}
           </div>
         ) : null}
       </section>
@@ -613,11 +603,22 @@ export default function PostsPage({
                 </button>
               ))}
             </div>
-            {filtersActive ? (
-              <button className="secondary" type="button" onClick={clearAllFilters}>
-                Alle filters wissen (toon alle {totalPosts} berichten)
+            <div className="posts-filter-tools">
+              {filtersActive ? (
+                <button className="secondary" type="button" onClick={clearAllFilters}>
+                  Alle filters wissen (toon alle {totalPosts} berichten)
+                </button>
+              ) : null}
+              <button
+                className="secondary posts-formula"
+                type="button"
+                title="Formule aanpassen"
+                aria-label="Formule aanpassen"
+                onClick={() => setFormulaOpen((open) => !open)}
+              >
+                ✎
               </button>
-            ) : null}
+            </div>
           </div>
           {filtersOpen ? (
           <>
@@ -654,20 +655,25 @@ export default function PostsPage({
               ) : null}
             </div>
           </form>
+          <div className="posts-stat-toggles" aria-label="Zichtbare cijfers">
+            {STAT_COLUMNS.map(([key, label]) => (
+              <label key={key} className="posts-stat-toggle">
+                <input
+                  type="checkbox"
+                  checked={visibleStats.includes(key)}
+                  onChange={() => {
+                    const next = visibleStats.includes(key)
+                      ? visibleStats.filter((item) => item !== key)
+                      : [...visibleStats, key];
+                    setVisibleStats(next);
+                    window.localStorage.setItem("hamster-post-stat-columns", JSON.stringify(next));
+                  }}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
           <div className="filters-row">
-            <label>
-              Controle
-              <select
-                value={filters.missing}
-                onChange={(e) => setFilters({ ...filters, missing: e.target.value })}
-              >
-                <option value="">Alle berichten</option>
-                <option value="any">Nog na te kijken (format, pijler of hook mist)</option>
-                <option value="format">Contentformat ontbreekt</option>
-                <option value="pillar">Contentpijler ontbreekt</option>
-                <option value="hook">Hook ontbreekt</option>
-              </select>
-            </label>
             <label>
               Vanaf datum
               <input
@@ -721,18 +727,28 @@ export default function PostsPage({
       {error ? (
         <div className="stack">
           <p className="banner error">{error}</p>
-          {adminError ? (
-            <details>
-              <summary className="hint" style={{ cursor: "pointer" }}>
-                Technische foutdetails              </summary>
-              <pre className="hint" style={{ whiteSpace: "pre-wrap" }}>
-                {adminError}
-              </pre>
-            </details>
-          ) : null}
         </div>
       ) : null}
+      {formulaOpen ? (
+        <section className="card">
+          <RatingSettingsPanel
+            client={client}
+            summary={overview.rating_settings}
+            startOpen
+            onSaved={reload}
+            onError={setError}
+          />
+        </section>
+      ) : null}
       {notice ? <p className="banner">{notice}</p> : null}
+      {previewImage ? (
+        <div className="modal-backdrop" role="presentation" onClick={() => setPreviewImage("")}>
+          <div className="modal-card" role="dialog" onClick={(event) => event.stopPropagation()}>
+            <img src={previewImage} alt="" style={{ width: "100%" }} />
+            <button className="secondary" type="button" onClick={() => setPreviewImage("")}>Sluiten</button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Lege staten in helder Nederlands (punt 16, 17 & 18) */}
       {totalPosts === 0 ? (
@@ -781,47 +797,62 @@ export default function PostsPage({
       ) : filteredPosts.length > 0 ? (
         <>
         <div className="table-wrap fit-scroll">
-          <table>
+          <table style={{ "--hook-ch": `${Math.max(28, Math.ceil(filteredPosts.reduce((max, post) => Math.max(max, String(post.hook || post.cells?.Hook || "").trim().length), 0) / 3) + 8)}ch` }}>
             <thead>
               <tr>
-                <th>Datum</th>
                 <th>Kanaal</th>
                 <th>Post</th>
                 <th>Format</th>
                 <th>Pijler</th>
-                <th>Hook</th>
+                <th className="col-hook">Hook</th>
+                <th>Score</th>
+                <th>Beoordeling</th>
                 {STAT_COLUMNS.filter(([key]) => visibleStats.includes(key)).map(([key, label]) => (
                   <th key={key} className="num">{label}</th>
                 ))}
                 <th className="num">Totale interacties</th>
-                <th className="col-action"></th>
+                <th className="col-note">Insight<span>Waarom gebeurt dit</span></th>
+                <th className="col-note">Actie<span>Wat doen we de volgende keer anders</span></th>
               </tr>
             </thead>
             <tbody>
               {filteredPosts.map((post) => {
                 const cells = post.cells || {};
                 const caption = post.caption || cells.Tekst || post.permalink || "—";
+                const hook = String(post.hook || cells.Hook || "").trim();
                 return (
                   <tr key={post.id}>
-                    <td>{post.published_label || cells.Publicatiedatum || "—"}</td>
-                    <td>{post.platform_label || cells.Platform || post.platform || "—"}</td>
-                    <td className="cell-clip">{caption}</td>
+                    <td className="post-when">
+                      <strong>{post.platform_label || cells.Platform || post.platform || "—"}</strong>
+                      <span>{post.published_label || cells.Publicatiedatum || "—"}</span>
+                    </td>
+                    <td>
+                      <div className="post-cell">
+                        {post.cover_url ? (
+                          <button className="thumb-button" type="button" onClick={() => setPreviewImage(`${API_URL}${post.cover_url}`)}>
+                            <img className="post-thumb" src={`${API_URL}${post.cover_url}`} alt="" />
+                          </button>
+                        ) : null}
+                        <div className="post-copy">
+                          <p className="post-caption">{caption}</p>
+                          {post.permalink ? (
+                            <a className="post-open" href={post.permalink} target="_blank" rel="noreferrer" title="Post bekijken" aria-label="Post bekijken">↗</a>
+                          ) : null}
+                        </div>
+                      </div>
+                    </td>
                     <td>{cells.Contentformat && cells.Contentformat !== "not set" ? cells.Contentformat : "—"}</td>
                     <td>{cells.Contentpijler && cells.Contentpijler !== "not set" ? cells.Contentpijler : "—"}</td>
-                    <td>{post.hook || cells.Hook || "—"}</td>
+                    <td className="col-hook">
+                      {hook ? <p className="hook-text" title={hook}>{hook}</p> : "—"}
+                    </td>
+                    <td>{post.formula_rating?.score_known ? post.formula_rating.score : "—"}</td>
+                    <td>{post.formula_rating?.label || cells.Beoordeling || "—"}</td>
                     {STAT_COLUMNS.filter(([key]) => visibleStats.includes(key)).map(([key]) => (
                       <td key={key} className="num">{metricText(metricValue(post, key))}</td>
                     ))}
                     <td className="num">{interactionTotal(post)}</td>
-                    <td className="col-action">
-                      <button
-                        className="linkish"
-                        type="button"
-                        onClick={() => setFeedbackPostId((current) => (current === post.id ? null : post.id))}
-                      >
-                        Bekijk feedback
-                      </button>
-                    </td>
+                    <NoteFields clientId={client.id} post={post} />
                   </tr>
                 );
               })}

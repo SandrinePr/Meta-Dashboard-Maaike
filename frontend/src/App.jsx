@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api.js";
 import ClientPromptsPanel from "./components/ClientPromptsPanel.jsx";
-import { subscribeMetaOauth } from "./oauthBridge.js";
+import { notifyMetaOauthResult, subscribeMetaOauth } from "./oauthBridge.js";
 import ClientsPage from "./pages/ClientsPage.jsx";
 import ClientSetupPage from "./pages/ClientSetupPage.jsx";
 import ComparisonPage from "./pages/ComparisonPage.jsx";
@@ -17,15 +17,14 @@ const APP_NAME = "HAMSTER";
 
 /** Daily work for Jet/Mo after choosing a client (Maaike point 5). */
 const DAILY_NAV = [
-  ["start", "Start"],
+  ["start", "Overzicht"],
   ["social_posts", "Posts"],
-  ["results", "Resultaten"],
   ["comparison", "Concurrenten"],
   ["reports_analysis", "Rapporten"],
 ];
 
 const TITLES = {
-  start: "Start",
+  start: "Overzicht",
   strategy: "Doelen en strategie",
   reports_analysis: "Rapporten",
   comparison: "Concurrenten",
@@ -39,20 +38,18 @@ const TITLES = {
   planning: "Planningen",
 };
 
-const DAILY_PAGES = new Set(["social_posts", "results", "reports_analysis"]);
+const DAILY_PAGES = new Set(["social_posts", "reports_analysis"]);
 
 const REPORTS_TABS = new Set(["reports"]);
 const SETTINGS_TABS = new Set(["home", "legend", "prompts", "ai", "planning", "backup"]);
 const TECH_TABS = new Set(["status", "prompts", "planning", "backup", "trial", "log", "formula"]);
-const SOCIAL_TABS = new Set(["all_posts", "performance"]);
+const SOCIAL_TABS = new Set(["all_posts"]);
 
 const NAV = [
-  ["start", "Start"],
+  ["start", "Overzicht"],
   ["social_posts", "Posts"],
-  ["results", "Resultaten"],
   ["comparison", "Concurrenten"],
   ["reports_analysis", "Rapporten"],
-  ["planning", "Planningen"],
   ["client_prompts", "Klantprompts"],
   ["tech_admin", "Technisch beheer"],
 ];
@@ -82,11 +79,11 @@ function resolveRoute(requestedPage) {
   }
   if (raw === "performance" || raw === "results" || raw === "resultaten") {
     return {
-      page: "results",
+      page: "social_posts",
       reportsTab: "reports",
       settingsTab: "home",
       techTab: "status",
-      socialTab: "performance",
+      socialTab: "all_posts",
     };
   }
   if (raw === "weekly" || raw === "rapporten" || raw === "reports") {
@@ -224,6 +221,35 @@ function resolveRoute(requestedPage) {
     techTab: "status",
     socialTab: "all_posts",
   };
+}
+
+function MetaPopupCloser({ ok, clientId, error }) {
+  useEffect(() => {
+    notifyMetaOauthResult({
+      ok: Boolean(ok),
+      clientId: clientId || null,
+      error: ok ? null : error || "Inloggen bij Meta is geannuleerd of geweigerd.",
+    });
+    const timer = window.setTimeout(() => {
+      try {
+        window.close();
+      } catch {
+        // The browser may block close when the window was not opened as a popup.
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [ok, clientId, error]);
+
+  return (
+    <div className="shell popup-return-shell">
+      <main className="main">
+        <section className="panel">
+          <h1 className="rro-page-title">{APP_NAME}</h1>
+          <p>Dit venster sluit automatisch. Ga terug naar het HAMSTER-tabblad.</p>
+        </section>
+      </main>
+    </div>
+  );
 }
 
 export default function App() {
@@ -486,7 +512,8 @@ export default function App() {
       setSettingsTab("prompts");
     }
     if (next === "results") {
-      setSocialTab("performance");
+      setSocialTab("all_posts");
+      next = "social_posts";
     } else if (next === "social_posts" && socialTab === "performance" && postId == null) {
       setSocialTab("all_posts");
     }
@@ -502,8 +529,8 @@ export default function App() {
   }
 
   function openResults() {
-    setSocialTab("performance");
-    openPage("results");
+    setSocialTab("all_posts");
+    openPage("social_posts");
   }
 
   function clearMetaAttemptError() {
@@ -573,45 +600,22 @@ export default function App() {
     }
   }
 
-  const MONTHS_NL = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"];
   const namedPages = {
-    start: "Start",
+    start: "Overzicht",
     social_posts: "Posts",
-    results: "Resultaten",
     comparison: "Concurrenten",
     reports_analysis: "Rapporten",
   };
   let pageTitle = TITLES[page] || APP_NAME;
   if (selected && namedPages[page]) pageTitle = `${namedPages[page]} van ${selected.name}`;
-  if (/^\d{4}-\d{2}$/.test(socialPeriod || "") && ["start", "results", "social_posts"].includes(page)) {
-    const [year, month] = socialPeriod.split("-");
-    pageTitle += ` · ${MONTHS_NL[Number(month) - 1]} ${year}`;
-  }
 
   if (popupReturn) {
     return (
-      <div className="shell popup-return-shell">
-        <main className="main">
-          <section className="panel">
-            <h1 className="rro-page-title">{APP_NAME}</h1>
-            <ClientSetupPage
-              client={selected}
-              isNew={false}
-              oauthClientId={clientId}
-              chooseClient={chooseClient}
-              loadClients={loadClients}
-              metaChoice={metaChoice}
-              metaError={metaError}
-              popupReturn
-              onMetaReturnHandled={() => setMetaChoice(true)}
-              onNotice={setNotice}
-              onError={setError}
-              onClearMetaError={clearMetaAttemptError}
-              onFetchPosts={async () => {}}
-            />
-          </section>
-        </main>
-      </div>
+      <MetaPopupCloser
+        ok={metaChoice && !metaError}
+        clientId={clientId}
+        error={metaError}
+      />
     );
   }
 
@@ -880,19 +884,19 @@ export default function App() {
               />
             </section>
           ) : null}
-          {(page === "social_posts" || page === "results") && selected ? (
+          {page === "social_posts" && selected ? (
             <SocialPostsPage
               key={`social-${selected.id}`}
               client={selected}
               role={role}
               canEdit={canEdit}
               hideTopStatus
-              initialTab={page === "results" ? "performance" : socialTab}
+              initialTab="all_posts"
               focusPostId={focusPostId}
               onClearFocus={() => setFocusPostId(null)}
               onTabChange={(tab) => {
-                setSocialTab(tab);
-                setPage(tab === "performance" ? "results" : "social_posts");
+                setSocialTab(tab === "performance" ? "all_posts" : tab);
+                setPage("social_posts");
               }}
               onOpenPost={openSocialPost}
               onOpenConnect={canEdit ? () => openClientSetup(selected) : undefined}

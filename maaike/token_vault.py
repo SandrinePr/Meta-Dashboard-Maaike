@@ -257,7 +257,8 @@ def restore_token_vault_if_missing(conn) -> dict[str, Any]:
 
 
 def vault_is_durable(result: dict[str, Any]) -> bool:
-    return bool(result.get("pushed") or result.get("reason") == "unchanged")
+    """Local runs keep the token in SQLite. Production still requires the encrypted vault upload."""
+    return bool(result.get("pushed") or result.get("reason") in {"unchanged", "persist_disabled"})
 
 
 def vault_failure_message(result: dict[str, Any]) -> str:

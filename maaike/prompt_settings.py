@@ -251,6 +251,26 @@ def save_prompt_override(
     now = _now()
     conn.execute(
         """
+        CREATE TABLE IF NOT EXISTS maaike_prompt_versions (
+            id INTEGER PRIMARY KEY,
+            prompt_key TEXT NOT NULL,
+            body_text TEXT NOT NULL,
+            version_tag TEXT NOT NULL DEFAULT '',
+            saved_at TEXT NOT NULL
+        )
+        """
+    )
+    previous = _row_override(conn, prompt_key)
+    if previous and previous["body_text"] != text:
+        conn.execute(
+            """
+            INSERT INTO maaike_prompt_versions (prompt_key, body_text, version_tag, saved_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (prompt_key, previous["body_text"], previous["version_tag"], now),
+        )
+    conn.execute(
+        """
         INSERT INTO maaike_prompt_settings (prompt_key, label, body_text, version_tag, updated_at, updated_by)
         VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(prompt_key) DO UPDATE SET

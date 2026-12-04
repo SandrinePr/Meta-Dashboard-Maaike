@@ -236,6 +236,12 @@ def create_app() -> FastAPI:
             start_monthly_trend_scheduler()
         except Exception:
             pass
+        try:
+            from maaike.weekly_post_feedback import start_weekly_post_feedback
+
+            start_weekly_post_feedback()
+        except Exception:
+            pass
         yield
 
     app = FastAPI(title="Maaike", lifespan=lifespan)
@@ -907,6 +913,56 @@ def create_app() -> FastAPI:
                 return get_report(conn, client_id, report_id)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/report-schedule")
+    def read_report_schedule() -> dict:
+        from maaike.report_day import schedules_from_prompts
+
+        with transaction() as conn:
+            return schedules_from_prompts(conn)
+
+    @app.get("/api/clients/{client_id}/reports/{report_id}/chat")
+    def read_report_chat(client_id: int, report_id: int) -> dict:
+        from maaike.report_feedback import list_chat
+
+        with transaction() as conn:
+            _require_client(conn, client_id)
+            return {"messages": list_chat(conn, report_id)}
+
+    @app.post("/api/clients/{client_id}/reports/{report_id}/chat")
+    def chat_about_report(client_id: int, report_id: int, body: dict | None = None) -> dict:
+        """Sharpen the saved prompt from feedback. Paid AI stays off."""
+        from maaike.report_feedback import apply_feedback
+
+        payload = body or {}
+        try:
+            with transaction() as conn:
+                _require_client(conn, client_id)
+                result = apply_feedback(
+                    conn,
+                    client_id,
+                    report_id,
+                    message=str(payload.get("message") or ""),
+                    update_pdf=bool(payload.get("update_pdf")),
+                )
+                result["persist"] = _safe_persist_push(conn)
+                return result
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/clients/{client_id}/reports/{report_id}/regenerate")
+    def regenerate_client_report(client_id: int, report_id: int) -> dict:
+        """Store a new version without a paid AI call. The previous version stays."""
+        from maaike.report_feedback import regenerate_report
+
+        try:
+            with transaction() as conn:
+                _require_client(conn, client_id)
+                result = regenerate_report(conn, client_id, report_id)
+                result["persist"] = _safe_persist_push(conn)
+                return result
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/clients/{client_id}/reports/{report_id}/pdf")
     def download_client_report_pdf(client_id: int, report_id: int) -> Response:
@@ -2190,7 +2246,28 @@ def create_app() -> FastAPI:
             preview = preview_strategy_pdf(raw, filename=filename)
             with transaction() as conn:
                 _require_client(conn, client_id)
-                stored = save_strategy_pdf(conn, client_id, raw, filename=filename, status="staged")
+                stored = save_strategy_pdf(conn, client_id, raw, filename=filename, status="active")
+                from maaike.strategy import get_strategy, save_strategy
+
+                current = get_strategy(conn, client_id)
+                fields = dict(current.get("strategy_fields") or {})
+                fields["strategy_pdf_ref"] = stored["file_ref"]
+                fields["last_pdf_meta"] = {
+                    "filename": stored["filename"],
+                    "source_kind": "strategy_pdf",
+                    "file_ref": stored["file_ref"],
+                    "byte_size": stored["byte_size"],
+                }
+                save_strategy(
+                    conn,
+                    client_id,
+                    account_info=current.get("account_info"),
+                    start_answers=current.get("start_answers"),
+                    strategy_fields=fields,
+                    source_notes=current.get("source_notes"),
+                    mark_complete=False,
+                )
+                _safe_persist_push(conn)
             preview["file_ref"] = stored["file_ref"]
             preview["filename"] = stored["filename"]
             preview["byte_size"] = stored["byte_size"]
@@ -2917,7 +2994,7 @@ def _front_redirect(
     *,
     popup: bool = False,
 ) -> RedirectResponse:
-    query = "page=client_setup&step=2"
+    query = "page=client_setup&step=1"
     if client_id is not None:
         query += f"&client={client_id}"
     if error:

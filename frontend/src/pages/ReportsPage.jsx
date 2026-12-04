@@ -223,10 +223,13 @@ const MOCK_SCENARIOS = [
   { value: "generation_failed", label: "Generatie mislukt" },
 ];
 
-function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpenSetup }) {
+function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpenSetup, onReload }) {
   const now = new Date();
   const [mode, setMode] = useState("client");
-  const [cursor, setCursor] = useState({ year: now.getFullYear(), month: now.getMonth() + 1 });
+  const [cursor, setCursor] = useState(null);
+  const [schedule, setSchedule] = useState(null);
+  const [updatePdf, setUpdatePdf] = useState(false);
+  const [actionNote, setActionNote] = useState("");
   const [inspect, setInspect] = useState(null);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -239,6 +242,25 @@ function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpen
   }
 
   useEffect(() => {
+    api("/api/report-schedule")
+      .then(setSchedule)
+      .catch(() => setSchedule(null));
+  }, [client.id]);
+
+  useEffect(() => {
+    if (cursor || !reports) return;
+    const latest = (reports || [])
+      .filter((item) => item.report_type === "client" && !isTestReport(item))
+      .sort((a, b) => (b.period_year - a.period_year) || (b.period_month - a.period_month) || (b.id - a.id))[0];
+    if (latest) {
+      setCursor({ year: Number(latest.period_year), month: Number(latest.period_month) });
+    } else {
+      setCursor({ year: now.getFullYear(), month: now.getMonth() + 1 });
+    }
+  }, [reports, cursor]);
+
+  useEffect(() => {
+    if (!cursor) return undefined;
     let cancelled = false;
     setError("");
     const qs = new URLSearchParams({
@@ -255,9 +277,11 @@ function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpen
     return () => {
       cancelled = true;
     };
-  }, [client.id, cursor.year, cursor.month]);
+  }, [client.id, cursor]);
 
-  const monthTitle = `${MONTHS_NL[cursor.month]} ${cursor.year}`.replace(/^./, (ch) => ch.toUpperCase());
+  const monthTitle = cursor
+    ? `${MONTHS_NL[cursor.month]} ${cursor.year}`.replace(/^./, (ch) => ch.toUpperCase())
+    : "";
   const clientPeriod = inspect?.period?.label_nl || "";
   const type = mode === "trend" ? "trend" : "client";
   const reportName = mode === "trend"
@@ -269,6 +293,7 @@ function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpen
     .filter(
       (item) =>
         item.report_type === type &&
+        cursor &&
         Number(item.period_year) === cursor.year &&
         Number(item.period_month) === cursor.month,
     )
@@ -351,9 +376,108 @@ function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpen
     }
   }
 
+  const [pdfUrl, setPdfUrl] = useState("");
+  const [chat, setChat] = useState([]);
+  const [draft, setDraft] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+
+  useEffect(() => {
+    if (!current?.id) {
+      setChat([]);
+      return undefined;
+    }
+    let cancelled = false;
+    api(`/api/clients/${client.id}/reports/${current.id}/chat`)
+      .then((payload) => {
+        if (!cancelled) setChat(payload.messages || []);
+      })
+      .catch(() => {
+        if (!cancelled) setChat([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client.id, current?.id]);
+
+  useEffect(() => {
+    if (!current?.id) {
+      setPdfUrl("");
+      return undefined;
+    }
+    let cancelled = false;
+    let objectUrl = "";
+    fetch(apiUrl(`/api/clients/${client.id}/reports/${current.id}/pdf`), { credentials: "include" })
+      .then((response) => {
+        if (!response.ok) throw new Error("Het rapport kon niet worden getoond.");
+        return response.blob();
+      })
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPdfUrl(objectUrl);
+      })
+      .catch((exc) => {
+        if (!cancelled) setError(exc.message || "Het rapport kon niet worden getoond.");
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [client.id, current?.id]);
+
+  async function sendChat(event) {
+    event.preventDefault();
+    const text = draft.trim();
+    if (!text || !current?.id) return;
+    setDraft("");
+    setChat((items) => [...items, { role: "user", text }]);
+    setChatBusy(true);
+    try {
+      const payload = await api(`/api/clients/${client.id}/reports/${current.id}/chat`, {
+        method: "POST",
+        body: { message: text, update_pdf: updatePdf },
+      });
+      setChat(payload.messages || []);
+      setActionNote(payload.reply || "");
+      if (payload.new_report_id) onReload?.();
+    } catch (exc) {
+      setChat((items) => [...items, { role: "assistant", text: exc.message || "Het antwoord lukte niet." }]);
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
+  async function regenerate() {
+    if (!current?.id) return;
+    setBusy(true);
+    setError("");
+    try {
+      const payload = await api(`/api/clients/${client.id}/reports/${current.id}/regenerate`, { method: "POST" });
+      setActionNote(payload.message || "Nieuwe versie opgeslagen.");
+      await onReload?.();
+    } catch (exc) {
+      setError(exc.message || "Opnieuw genereren lukte niet.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!cursor) {
+    return <p className="hint">Rapport laden…</p>;
+  }
+
   return (
     <div className="fit-page report-home">
-      <h2 style={{ margin: 0 }}>{reportName}</h2>
+      <div className="banner">
+        <p>{schedule?.client?.message || "Planning van het klantrapport laden…"}</p>
+        <p>{schedule?.trend?.message || "Planning van het trendrapport laden…"}</p>
+      </div>
+      <div className="row-actions">
+        <button className="secondary" type="button" disabled={!current?.id || busy} onClick={regenerate}>
+          Opnieuw genereren
+        </button>
+      </div>
+      {actionNote ? <p className="banner">{actionNote}</p> : null}
       <div className="filter-chips" role="tablist" aria-label="Rapportsoort">
         <button type="button" className={mode === "client" ? "chip is-on" : "chip"} onClick={() => setMode("client")}>
           Klantrapport
@@ -367,49 +491,32 @@ function ReportHome({ client, reports, canEdit, onOpenReport, onDownload, onOpen
         <strong>{monthTitle}</strong>
         <button type="button" className="secondary" onClick={() => shift(1)} aria-label="Volgende maand">›</button>
       </div>
-      {period ? <p className="hint">{period}</p> : null}
-      {mode === "client" && current ? (
-        <p className="hint">
-          Gekoppeld trendrapport: {linkedTrend ? displayReportTitle(linkedTrend, client.name) : "geen"}
-        </p>
-      ) : null}
       {error ? <p className="banner error">{error}</p> : null}
-      <div className="report-status-row">
-        <div>
-          <strong>{status}</strong>
-          {mode === "client" ? (
-            <button className="linkish" type="button" onClick={() => setSourcesOpen((open) => !open)}>
-              Bekijk bronnen
-            </button>
+      <div className="report-view">
+        <div className="report-pdf">
+          {pdfUrl ? (
+            <iframe title="Rapport" src={pdfUrl} />
           ) : (
-            <span className="hint">Geldt voor alle klanten</span>
+            <p className="hint">Geen opgeslagen rapport voor {monthTitle}.</p>
           )}
         </div>
-        <button className="primary" type="button" disabled={!canEdit || busy || (mode === "client" && !inspect)} onClick={act}>
-          {busy ? "Bezig…" : action}
-        </button>
+        <form className="report-chat card" onSubmit={sendChat}>
+          <strong>Chat</strong>
+          <div className="report-chat-log">
+            {chat.length ? chat.map((item, index) => (
+              <p key={index} className={item.role === "user" ? "report-chat-user" : "report-chat-assistant"}>{item.text}</p>
+            )) : <p className="hint">Stel een vraag over dit rapport.</p>}
+          </div>
+          <textarea value={draft} onChange={(event) => setDraft(event.target.value)} rows={3} placeholder="Feedback op dit rapport" disabled={!current?.id || chatBusy} />
+          <label className="report-pdf-toggle">
+            <input type="checkbox" checked={updatePdf} onChange={(event) => setUpdatePdf(event.target.checked)} />
+            Huidige PDF ook aanpassen
+          </label>
+          <button className="primary" type="submit" disabled={!current?.id || chatBusy || !draft.trim()}>
+            {chatBusy ? "Bezig…" : "Versturen"}
+          </button>
+        </form>
       </div>
-      {kind === "edit" && current?.title ? <p className="hint">{displayReportTitle(current, client.name)}</p> : null}
-      {sourcesOpen && mode === "client" ? (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Bron</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(inspect?.sources_overview?.sources || []).map((src) => (
-                <tr key={src.id || src.key || src.label}>
-                  <td>{src.label}</td>
-                  <td>{src.ready ? "Klaar" : "Ontbreekt"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -638,7 +745,9 @@ export default function ReportsPage({
             onOpenReport={(id) => openReport(id)}
             onDownload={(id) => downloadReportPdf(client.id, id, { setBusy, setError, setNotice })}
             onOpenSetup={onOpenStrategy}
+            onReload={reloadList}
           />
+          {false && (
           <div className="reports-archive">
             <div className="search-form-header">
               <div>
@@ -827,6 +936,7 @@ export default function ReportsPage({
             )}
           </section>
           </div>
+          )}
         </>
       ) : null}
     </div>

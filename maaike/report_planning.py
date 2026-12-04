@@ -1107,11 +1107,25 @@ def _scheduler_tick() -> None:
     if not _job_lock.acquire(blocking=False):
         return
     try:
+        from maaike.db import transaction
+        from maaike.report_day import record_due_runs
+
+        with transaction() as conn:
+            result = record_due_runs(conn, today=amsterdam_now().date())
         _last_tick.update(
             {
                 "at": amsterdam_now().isoformat(),
-                "action": "skip_auto_off",
-                "detail": "Live planning not activated — tick ignored.",
+                "action": "recorded" if result["created"] else "idle",
+                "detail": "Geen betaalde AI. Nieuwe runs: "
+                + (", ".join(result["created"]) or "geen"),
+            }
+        )
+    except Exception as exc:
+        _last_tick.update(
+            {
+                "at": amsterdam_now().isoformat(),
+                "action": "error",
+                "detail": exc.__class__.__name__,
             }
         )
     finally:

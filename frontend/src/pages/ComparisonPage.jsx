@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
-import { BarChart } from "../components/SimpleCharts.jsx";
-
 const META_MISSING_STEP =
   "Koppel eerst het Facebook- en Instagram-account van deze klant om berichten van concurrenten op te halen.";
 
@@ -394,7 +392,7 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
       {/* Punt 23: Duidelijke hoofdknop met éénzinsuitleg, voortgang & resultaatmelding */}
       <section
         className="card stack"
-        aria-label="Berichten van concurrenten ophalen"
+        aria-label="Posts synchroniseren"
         style={{
           background: metaConnected ? "rgba(16, 185, 129, 0.1)" : undefined,
           borderColor: metaConnected ? "rgba(52, 211, 153, 0.35)" : undefined,
@@ -429,11 +427,11 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
             onClick={fetchAllCompetitors}
           >
             {isFetchingAny
-              ? "Posts ophalen…"
-              : "Posts ophalen"}
+              ? "Posts synchroniseren…"
+              : "Posts synchroniseren"}
           </button>
           ) : (
-            <p className="hint">Posts ophalen is nu niet beschikbaar.</p>
+            <p className="hint">Posts synchroniseren is nu niet beschikbaar.</p>
           )}
         </div>
 
@@ -643,7 +641,7 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
                       }
                       onClick={() => refetchOneCompetitor(name)}
                     >
-                      {isRowCrawling ? "Bezig met ophalen…" : "Opnieuw ophalen"}
+                      {isRowCrawling ? "Bezig met synchroniseren…" : "Synchroniseren"}
                     </button>
                     <button
                       className="secondary"
@@ -664,7 +662,7 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
       </section>
 
       {/* Punt 25: Begrijpelijke wekelijkse controle (behoudt bestaande planning & automatische uurlijkse uitvoering) */}
-      <section className="card stack" aria-label="Wekelijkse controle concurrenten" style={{ gap: "0.85rem" }}>
+      {false ? <section className="card stack" aria-label="Wekelijkse controle concurrenten" style={{ gap: "0.85rem" }}>
         <div
           className="row-actions wrap"
           style={{ justifyContent: "space-between", alignItems: "flex-start", gap: "1rem" }}
@@ -733,7 +731,7 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
             }}
           />
         ) : null}
-      </section>
+      </section> : null}
 
       {state.competitors.length ? (
       <section className="card stack" aria-label="Vergelijkingscijfers">
@@ -816,17 +814,8 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
               </tbody>
             </table>
           </div>
-          <BarChart
-            title="Gemiddelde interacties per post"
-            hint={state.period_label ? `Zelfde periode: ${state.period_label}` : "Zelfde periode voor klant en concurrenten."}
-            rows={(state.account_rows || []).map((row) => ({
-              label: row.role === "own" ? `${client.name} (eigen)` : row.display_name,
-              value: row.interaction_avg == null ? null : Number(row.interaction_avg),
-            }))}
-          />
         </div>
 
-        {false && (
         <div className="table-wrap">
           <table>
             <thead>
@@ -858,8 +847,32 @@ export default function ComparisonPage({ client, onOpenConnect, canEdit = true }
             </tbody>
           </table>
         </div>
-        )}
       </section>
+      ) : null}
+
+      {state.top_posts?.length ? (
+        <section className="card stack">
+          <h3 style={{ marginTop: 0 }}>Top 15 van deze periode</h3>
+          <p className="hint" style={{ margin: 0 }}>
+            Zelfde berekening als de top 3 op Overzicht. Posts zonder weergaven, likes, reacties, shares of bewaringen staan er niet bij.
+          </p>
+          <div className="comparison-top">
+            {state.top_posts.map((post) => (
+              <article className="comparison-top-card" key={`${post.own ? "own" : "comp"}-${post.id}`}>
+                <div className="comparison-top-media">
+                  {post.image ? <img src={post.image} alt="" /> : <span>Geen afbeelding</span>}
+                  <b>#{post.place}</b>
+                </div>
+                <div>
+                  <strong>{post.percent_label}</strong>
+                  <span>{post.own ? client.name : post.account}</span>
+                  <p>{post.caption || "Geen caption"}</p>
+                  {post.permalink ? <a href={post.permalink} target="_blank" rel="noreferrer">Post bekijken</a> : null}
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
       ) : null}
 
       {state.competitors.length && (state.content_rows || []).some((row) => row.has_fetched_data) ? (

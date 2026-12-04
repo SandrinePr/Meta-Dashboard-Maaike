@@ -29,8 +29,8 @@ from maaike.repository import load_page_secret
 
 logger = logging.getLogger(__name__)
 
-MAX_SIDE = 480
-JPEG_QUALITY = 70
+MAX_SIDE = 960
+JPEG_QUALITY = 82
 FAIL_COOLDOWN_SECONDS = 600
 _DOWNLOAD_TIMEOUT = 25
 _MAX_SLIDES = 8

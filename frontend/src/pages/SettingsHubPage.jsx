@@ -59,15 +59,6 @@ export default function SettingsHubPage({
         <button
           type="button"
           role="tab"
-          aria-selected={tab === "planning"}
-          className={tab === "planning" ? "subnav-tab is-active" : "subnav-tab"}
-          onClick={() => selectTab("planning")}
-        >
-          Planningen
-        </button>
-        <button
-          type="button"
-          role="tab"
           aria-selected={tab === "legend"}
           className={tab === "legend" ? "subnav-tab is-active" : "subnav-tab"}
           onClick={() => selectTab("legend")}

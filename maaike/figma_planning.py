@@ -544,16 +544,18 @@ def parse_items_from_metadata_xml(
 
 
 def resolve_figma_token() -> dict[str, Any]:
-    load_dotenv(override=False)
+    from pathlib import Path
+
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
     token = (
-        os.getenv("FIGMA_ACCESS_TOKEN", "").strip()
-        or os.getenv("FIGMA_TOKEN", "").strip()
+        os.getenv("FIGMA_TOKEN", "").strip()
+        or os.getenv("FIGMA_ACCESS_TOKEN", "").strip()
         or os.getenv("FIGMA_API_TOKEN", "").strip()
     )
     return {
         "configured": bool(token),
         "token": token,
-        "missing_setting": None if token else "FIGMA_ACCESS_TOKEN in .env (server-side)",
+        "missing_setting": None if token else "De Figma-koppeling is op deze computer nog niet ingesteld.",
     }
 
 
@@ -568,11 +570,11 @@ def fetch_figma_file(file_key: str) -> dict[str, Any]:
         timeout=120,
     )
     if response.status_code == 403:
-        raise ValueError("Figma API refused access (403). Check token and file share permissions.")
+        raise ValueError("HAMSTER heeft geen toegang tot dit Figma-bestand. Controleer de URL en de deelrechten.")
     if response.status_code == 404:
-        raise ValueError("Figma file not found (404). Check the file key.")
+        raise ValueError("Dit Figma-bestand is niet gevonden. Controleer de URL.")
     if response.status_code != 200:
-        raise ValueError(f"Figma API error HTTP {response.status_code}.")
+        raise ValueError(f"Figma gaf een fout (HTTP {response.status_code}).")
     return response.json()
 
 
@@ -670,19 +672,20 @@ def collect_all_text_from_figma_document(doc: dict[str, Any]) -> str:
 def sync_from_figma_api(conn, client_id: int) -> dict[str, Any]:
     link = get_figma_connection(conn, client_id)
     if not link["linked"]:
-        raise ValueError("Link a Figma file to this client first.")
+        raise ValueError("Sla eerst een Figma-URL op voor deze klant.")
     doc = fetch_figma_file(link["file_key"])
     items = extract_items_from_figma_document(doc, link["file_key"])
     stats = upsert_planning_items(conn, client_id, items)
     now = _now()
+    file_name = str(doc.get("name") or link.get("file_name") or "").strip()
     note = f"Synced via Figma API; {stats['inserted']} new, {stats['updated']} updated."
     conn.execute(
         """
         UPDATE client_figma_files
-        SET last_synced_at = ?, last_sync_note = ?, updated_at = ?
+        SET file_name = ?, last_synced_at = ?, last_sync_note = ?, updated_at = ?
         WHERE client_id = ?
         """,
-        (now, note, now, client_id),
+        (file_name, now, note, now, client_id),
     )
     return {
         "connection": get_figma_connection(conn, client_id),

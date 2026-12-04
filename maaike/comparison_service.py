@@ -317,6 +317,7 @@ def comparison_state(
         ),
         "account_rows": account_rows,
         "content_rows": content_rows,
+        "top_posts": _top_posts(conn, client, bounds, competitors),
         "growth_rows": [
             {
                 "username": own_username or "eigen-account",
@@ -552,6 +553,20 @@ def save_competitors(conn, client_id: int, competitors: list[str]) -> dict:
     return comparison_state(conn, client_id)
 
 
+def remember_brand_competitors(conn, client_id: int, names: list[str]) -> dict:
+    """Store brand names from an onboarding document. Do not turn them into Instagram accounts."""
+    prefs = _prefs(conn, client_id)
+    current = list(prefs["competitors"])
+    for name in names:
+        cleaned = " ".join(str(name or "").split()).strip(" .,;")
+        if len(cleaned) < 2 or len(cleaned) > MAX_COMPETITOR_LENGTH:
+            continue
+        if cleaned.casefold() in {item.casefold() for item in current}:
+            continue
+        current.append(cleaned)
+    return save_competitors(conn, client_id, current)
+
+
 def add_competitor(conn, client_id: int, name: str) -> dict:
     from maaike.account_crawl import link_crawl_account
 
@@ -687,6 +702,84 @@ def _own_performance_row(conn, client, bounds: tuple[date, date] | None) -> dict
         "posts_with_interaction": len(interaction_vals),
         "metrics_incomplete": len(interaction_vals) < len(posts),
     }
+
+
+def _interaction_percent(views, likes, comments, shares, saves) -> float | None:
+    """Same ranking as the overview top 3. Missing parts stay missing."""
+    if views is None or views <= 0:
+        return None
+    if any(value is None for value in (likes, comments, shares, saves)):
+        return None
+    raw = ((likes + 3 * (comments + shares + saves)) / views) * 100
+    return min(100.0, raw)
+
+
+def _first_image(media_urls: str | None) -> str | None:
+    for line in str(media_urls or "").splitlines():
+        url = line.strip()
+        if url.startswith("https://") and not url.lower().split("?")[0].endswith((".mp4", ".mov", ".m4v", ".webm")):
+            return url
+    return None
+
+
+def _top_posts(conn, client, bounds: tuple[date, date] | None, competitors: list[str]) -> list[dict]:
+    if bounds is None:
+        return []
+    ranked: list[dict] = []
+    for post in list_posts(conn, client.client_id):
+        if not _in_bounds(post.published_at, bounds):
+            continue
+        percent = _interaction_percent(post.views, post.likes, post.comments, post.shares, post.saves)
+        if percent is None:
+            continue
+        ranked.append(
+            {
+                "id": post.post_id,
+                "account": client.name,
+                "own": True,
+                "percent": percent,
+                "caption": (post.caption or "").replace("\n", " ").strip(),
+                "permalink": post.permalink or "",
+                "image": _first_image(post.media_urls),
+            }
+        )
+    if competitors:
+        marks = tuple(f"business_discovery:{name.lower()}" for name in competitors)
+        placeholders = ",".join("?" for _ in marks)
+        rows = conn.execute(
+            f"""
+            SELECT id, caption, permalink, published_at, views, likes, comments, shares, saves,
+                   media_urls, source_origin
+            FROM posts
+            WHERE client_id = ? AND lower(COALESCE(source_origin, '')) IN ({placeholders})
+            """,
+            (client.client_id, *marks),
+        ).fetchall()
+        for row in rows:
+            if not _in_bounds(row["published_at"], bounds):
+                continue
+            percent = _interaction_percent(row["views"], row["likes"], row["comments"], row["shares"], row["saves"])
+            if percent is None:
+                continue
+            origin = str(row["source_origin"] or "")
+            handle = origin.split(":", 1)[-1]
+            ranked.append(
+                {
+                    "id": int(row["id"]),
+                    "account": f"@{handle}",
+                    "own": False,
+                    "percent": percent,
+                    "caption": str(row["caption"] or "").replace("\n", " ").strip(),
+                    "permalink": row["permalink"] or "",
+                    "image": _first_image(row["media_urls"]),
+                }
+            )
+    ranked.sort(key=lambda item: item["percent"], reverse=True)
+    top = ranked[:15]
+    for index, item in enumerate(top, start=1):
+        item["place"] = index
+        item["percent_label"] = f"{item['percent']:.1f}".replace(".", ",") + "%"
+    return top
 
 
 def _count_content_kinds(kinds: list[str]) -> dict:

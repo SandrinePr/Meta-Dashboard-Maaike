@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api.js";
+import { api, API_URL } from "../api.js";
 import { BarChart } from "../components/SimpleCharts.jsx";
 import { formatCount, interactionPhrase, monthBounds, numericMetric, postInteractions, postIso, postKind, postPlatform, reachPhrase } from "../postMetrics.js";
 
@@ -335,10 +335,17 @@ function ResultsCharts({ posts, selection, monthsSpan, instagram, facebook, onOp
   });
   const channels = [...new Set(inPeriod.map(postPlatform).filter(Boolean))];
   const kinds = [...new Set(inPeriod.map(postKind).filter(Boolean))];
-  const best = [...inPeriod]
-    .filter((post) => postInteractions(post) != null)
-    .sort((a, b) => postInteractions(b) - postInteractions(a))
-    .slice(0, 5);
+  const [rankOn, setRankOn] = useState("interactions");
+  const scoreOf = (post) => (rankOn === "reach" ? numericMetric(post, "reach") : postInteractions(post));
+  const kindGroups = kinds
+    .map((kind) => ({
+      kind,
+      posts: inPeriod
+        .filter((post) => postKind(post) === kind && scoreOf(post) != null)
+        .sort((a, b) => scoreOf(b) - scoreOf(a))
+        .slice(0, 3),
+    }))
+    .filter((group) => group.posts.length);
 
   const reachValues = inPeriod.map((post) => numericMetric(post, "reach")).filter((value) => value != null);
   const interactionValues = inPeriod.map(postInteractions).filter((value) => value != null);
@@ -401,7 +408,7 @@ function ResultsCharts({ posts, selection, monthsSpan, instagram, facebook, onOp
 
   return (
     <div className="stack">
-      {showChannels || showKinds ? (
+      {false && (showChannels || showKinds) ? (
       <div className="chart-grid">
         {showChannels ? (
         <BarChart
@@ -428,42 +435,48 @@ function ResultsCharts({ posts, selection, monthsSpan, instagram, facebook, onOp
         ) : null}
       </div>
       ) : null}
-      <section className="card stack">
-        <h3>Best presterende posts</h3>
-        <p className="hint">Gesorteerd op interacties in deze periode.</p>
-        {best.length ? (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Post</th>
-                  <th>Kanaal</th>
-                  <th>Interacties</th>
-                  <th>Bereik</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {best.map((post) => (
-                  <tr key={post.id}>
-                    <td className="cell-clip">{post.caption || post.cells?.Tekst || post.permalink || "—"}</td>
-                    <td>{postPlatform(post) || "–"}</td>
-                    <td>{interactionPhrase(postInteractions(post) == null ? [] : [postInteractions(post)])}</td>
-                    <td>{reachPhrase(numericMetric(post, "reach") == null ? [] : [numericMetric(post, "reach")])}</td>
-                    <td>
-                      <button className="secondary" type="button" onClick={() => onOpenPost?.(post.id, post)}>
-                        Bekijk post
-                      </button>
-                    </td>
+      {false ? <section className="card stack">
+        <div className="row-actions" style={{ justifyContent: "space-between" }}>
+          <h3 style={{ margin: 0 }}>Best presterende posts</h3>
+          <label>
+            Rangschikking
+            <select value={rankOn} onChange={(event) => setRankOn(event.target.value)}>
+              <option value="interactions">Interacties</option>
+              <option value="reach">Bereik</option>
+            </select>
+          </label>
+        </div>
+        {kindGroups.map((group) => (
+          <div key={group.kind} className="stack">
+            <strong>Top {group.posts.length} · {group.kind}</strong>
+            <p className="hint">Gesorteerd op {rankOn === "reach" ? "bereik" : "interacties"}.</p>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th></th>
+                    <th>Post</th>
+                    <th>Interacties</th>
+                    <th>Bereik</th>
+                    <th></th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {group.posts.map((post) => (
+                    <tr key={post.id}>
+                      <td>{post.cover_url ? <img className="post-thumb" src={`${API_URL}${post.cover_url}`} alt="" /> : "—"}</td>
+                      <td className="cell-clip">{post.caption || post.cells?.Tekst || "—"}</td>
+                      <td>{interactionPhrase(postInteractions(post) == null ? [] : [postInteractions(post)])}</td>
+                      <td>{reachPhrase(numericMetric(post, "reach") == null ? [] : [numericMetric(post, "reach")])}</td>
+                      <td>{post.permalink ? <a href={post.permalink} target="_blank" rel="noreferrer">Post bekijken</a> : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        ) : (
-          <p className="hint">Geen posts met interacties in deze periode.</p>
-        )}
-      </section>
+        ))}
+      </section> : null}
     </div>
   );
 }

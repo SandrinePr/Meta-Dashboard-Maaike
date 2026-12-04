@@ -350,14 +350,30 @@ def build_post_input_snapshot(conn, client_id: int, post_id: int) -> dict[str, A
         context_gaps.append("Deze post heeft geen formatcode gekoppeld.")
 
     strategy = get_strategy(conn, client_id)
+    saved_answers = strategy.get("start_answers") or {}
+    saved_fields = strategy.get("strategy_fields") or {}
+    context_labels = (
+        ("Bedrijfsomschrijving", "bedrijfsomschrijving", saved_answers),
+        ("Doelgroep", "doelgroep", saved_fields),
+        ("Doelen", "gewenste_socialresultaten", saved_answers),
+        ("Contentstrategie", "contentkeuzes", saved_fields),
+        ("Tone of voice", "tone_of_voice", saved_answers),
+        ("Platforms", "platforms", saved_answers),
+        ("Contentpijlers", "contentpijlers", saved_fields),
+        ("Onderscheidend vermogen", "onderscheidend_vermogen", saved_answers),
+    )
+    client_context = "\n\n".join(
+        f"{label}: {str(bucket.get(key) or '').strip()[:1500]}"
+        for label, key, bucket in context_labels
+        if str(bucket.get(key) or "").strip()
+    )
     strategy_summary = {
         "completed_at": strategy.get("completed_at"),
         "pending_questions": strategy.get("pending_questions"),
-        "start_answer_keys": list((strategy.get("start_answers") or {}).keys()),
-        "has_start_answers": bool(strategy.get("start_answers")),
-        "feedback_post_instruction": str(
-            (strategy.get("start_answers") or {}).get("feedback_post_instruction") or ""
-        ).strip(),
+        "start_answer_keys": list(saved_answers.keys()),
+        "has_start_answers": bool(saved_answers),
+        "client_context": client_context[:8000],
+        "feedback_post_instruction": str(saved_answers.get("feedback_post_instruction") or "").strip(),
     }
     if not strategy_summary["has_start_answers"]:
         context_gaps.append("Klantstrategie/startantwoorden ontbreken.")
