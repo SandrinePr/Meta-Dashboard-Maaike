@@ -108,6 +108,13 @@ def _default_settings_body() -> dict[str, Any]:
         "platforms": None,
         "content_kinds": None,
         "notes": "",
+        "redrock": {
+            "instagram_views": 593,
+            "linkedin_views": 643,
+            "linkedin_clicks": 47,
+            "good_ratio": 1.2,
+            "average_ratio": 0.65,
+        },
     }
 
 
@@ -127,8 +134,45 @@ def empty_settings(client_id: int) -> dict[str, Any]:
     }
 
 
+def _ensure_redrock_formula(conn, client_id: int) -> None:
+    """Store the Excel formula for Red Rock when no real formula is active yet."""
+    client = conn.execute("SELECT name FROM clients WHERE id = ?", (client_id,)).fetchone()
+    if client is None or "red rock" not in str(client["name"] or "").lower():
+        return
+    existing = conn.execute(
+        "SELECT formula_key, active FROM client_rating_settings WHERE client_id = ?",
+        (client_id,),
+    ).fetchone()
+    if existing is not None and (
+        existing["formula_key"] == "redrock_excel" or (existing["active"] and existing["formula_key"])
+    ):
+        return
+    body = _default_settings_body()
+    conn.execute(
+        """
+        INSERT INTO client_rating_settings (
+            client_id, active, profile_name, is_provisional, formula_key, settings_json, updated_at
+        ) VALUES (?, 1, ?, 0, 'redrock_excel', ?, ?)
+        ON CONFLICT(client_id) DO UPDATE SET
+            active = 1,
+            profile_name = excluded.profile_name,
+            is_provisional = 0,
+            formula_key = excluded.formula_key,
+            settings_json = excluded.settings_json,
+            updated_at = excluded.updated_at
+        """,
+        (
+            client_id,
+            "Red Rock Excel-score",
+            json.dumps(body, ensure_ascii=False),
+            _now(),
+        ),
+    )
+
+
 def get_rating_settings(conn, client_id: int) -> dict[str, Any]:
     ensure_rating_tables(conn)
+    _ensure_redrock_formula(conn, client_id)
     row = conn.execute(
         "SELECT * FROM client_rating_settings WHERE client_id = ?",
         (client_id,),
@@ -151,6 +195,7 @@ def get_rating_settings(conn, client_id: int) -> dict[str, Any]:
             "platforms": body.get("platforms"),
             "content_kinds": body.get("content_kinds"),
             "notes": body.get("notes") or "",
+            "redrock": body.get("redrock") or payload["redrock"],
             "updated_at": row["updated_at"],
         }
     )
@@ -161,7 +206,18 @@ def get_rating_settings(conn, client_id: int) -> dict[str, Any]:
 
 
 def activation_blockers(settings: dict[str, Any]) -> list[str]:
-    blockers: list[str] = []
+    if (settings.get("formula_key") or "") == "redrock_excel":
+        blockers: list[str] = []
+        bench = settings.get("redrock") or {}
+        for key in ("instagram_views", "linkedin_views", "linkedin_clicks"):
+            if _as_float(bench.get(key)) is None or _as_float(bench.get(key)) <= 0:
+                blockers.append(f"Vul {key} in.")
+        good = _as_float(bench.get("good_ratio"))
+        average = _as_float(bench.get("average_ratio"))
+        if good is None or average is None or not (good > average >= 0):
+            blockers.append("Goed-drempel moet hoger zijn dan de gemiddeld-drempel.")
+        return blockers
+    blockers = []
     if not (settings.get("formula_key") or "").strip():
         blockers.append("Choose a formula template.")
     if not (settings.get("profile_name") or "").strip():
@@ -247,6 +303,14 @@ def save_rating_settings(conn, client_id: int, body: dict[str, Any]) -> dict[str
             current["content_kinds"] = list(kinds) if isinstance(kinds, list) and kinds else None
         if "notes" in body:
             current["notes"] = str(body.get("notes") or "")
+        if "redrock" in body and isinstance(body["redrock"], dict):
+            current["redrock"] = {
+                "instagram_views": _as_float(body["redrock"].get("instagram_views")),
+                "linkedin_views": _as_float(body["redrock"].get("linkedin_views")),
+                "linkedin_clicks": _as_float(body["redrock"].get("linkedin_clicks")),
+                "good_ratio": _as_float(body["redrock"].get("good_ratio")),
+                "average_ratio": _as_float(body["redrock"].get("average_ratio")),
+            }
         if "active" in body:
             current["active"] = bool(body.get("active"))
 
@@ -255,7 +319,9 @@ def save_rating_settings(conn, client_id: int, body: dict[str, Any]) -> dict[str
         raise ValueError("Formula cannot be active: " + " ".join(blockers))
 
     # Force provisional naming clarity when using voorlopig templates
-    if current["formula_key"].startswith("voorlopig") or current.get("is_provisional"):
+    if current["formula_key"] != "redrock_excel" and (
+        current["formula_key"].startswith("voorlopig") or current.get("is_provisional")
+    ):
         current["is_provisional"] = True
         if current["profile_name"] and "voorlopig" not in current["profile_name"].lower() and "provisional" not in current["profile_name"].lower():
             current["profile_name"] = f"Provisional — {current['profile_name']}"
@@ -269,6 +335,7 @@ def save_rating_settings(conn, client_id: int, body: dict[str, Any]) -> dict[str
         "platforms": current["platforms"],
         "content_kinds": current["content_kinds"],
         "notes": current["notes"],
+        "redrock": current.get("redrock") or _default_settings_body()["redrock"],
     }
     now = _now()
     conn.execute(
@@ -319,6 +386,105 @@ def _post_age_hours(post: StoredPost, *, now: datetime | None = None) -> float |
         published = published.replace(tzinfo=timezone.utc)
     moment = now or datetime.now(tz=timezone.utc)
     return max(0.0, (moment - published).total_seconds() / 3600.0)
+
+
+def redrock_column_r(post: StoredPost, settings: dict[str, Any]) -> float | None:
+    """Excel column R. Blank views, or a platform other than Instagram or LinkedIn, stay empty."""
+    views = post.views
+    if views is None or float(views) == 0:
+        return None
+    bench = settings.get("redrock") or {}
+    ig_views = _as_float(bench.get("instagram_views")) or 593.0
+    li_views = _as_float(bench.get("linkedin_views")) or 643.0
+    li_clicks = _as_float(bench.get("linkedin_clicks")) or 47.0
+    platform = (post.platform or "").lower()
+    views_f = float(views)
+
+    def n(value: Any) -> float:
+        number = _as_float(value)
+        return 0.0 if number is None else number
+
+    if platform == "instagram":
+        score = (
+            0.5 * min(100 * (n(post.comments) * 3 + n(post.shares) * 5 + n(post.saves) * 5) / views_f, 15)
+            + 0.35 * min(views_f / ig_views, 3)
+            + 0.15 * min(100 * n(post.likes) / views_f, 10)
+        )
+        return round(score, 2)
+    if "linkedin" in platform:
+        score = (
+            0.6 * min(n(post.clicks) / li_clicks, 5)
+            + 0.25 * min(views_f / li_views, 3)
+            + 0.15 * min(100 * (n(post.likes) + n(post.comments) * 3 + n(post.shares) * 4) / views_f, 10)
+        )
+        return round(score, 2)
+    return None
+
+
+def _median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2
+
+
+def _redrock_label(score: float, median: float, settings: dict[str, Any]) -> tuple[str, str]:
+    bench = settings.get("redrock") or {}
+    good = _as_float(bench.get("good_ratio")) or 1.2
+    average = _as_float(bench.get("average_ratio")) or 0.65
+    if score >= median * good:
+        return "Goed", COLOR_GOED
+    if score < median * average:
+        return "Slecht", COLOR_SLECHT
+    return "Gemiddeld", COLOR_GEMIDDELD
+
+
+def rate_redrock_posts(posts: list[StoredPost], settings: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    scores = {post.post_id: redrock_column_r(post, settings) for post in posts}
+    groups: dict[str, list[float]] = {"instagram": [], "linkedin": []}
+    for post in posts:
+        score = scores[post.post_id]
+        if score is None:
+            continue
+        platform = (post.platform or "").lower()
+        key = "instagram" if platform == "instagram" else "linkedin" if "linkedin" in platform else ""
+        if key:
+            groups[key].append(score)
+    medians = {key: _median(values) for key, values in groups.items()}
+    rated: dict[int, dict[str, Any]] = {}
+    for post in posts:
+        score = scores[post.post_id]
+        base = {
+            "source": "formula",
+            "profile_name": settings.get("profile_name") or "",
+            "is_provisional": False,
+            "formula_key": "redrock_excel",
+            "label": "",
+            "color": COLOR_NB,
+            "score": score,
+            "score_known": score is not None,
+            "explanation": "",
+            "reason": "",
+            "comparison_disclaimer": "",
+        }
+        if score is None:
+            rated[post.post_id] = base
+            continue
+        platform = (post.platform or "").lower()
+        key = "instagram" if platform == "instagram" else "linkedin" if "linkedin" in platform else ""
+        median = medians.get(key)
+        if median is None:
+            rated[post.post_id] = base
+            continue
+        label, color = _redrock_label(score, median, settings)
+        base["label"] = label
+        base["color"] = color
+        base["median"] = round(median, 4)
+        rated[post.post_id] = base
+    return rated
 
 
 def rate_post(post: StoredPost, settings: dict[str, Any]) -> dict[str, Any]:
@@ -465,4 +631,6 @@ def rate_post(post: StoredPost, settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def rate_posts(posts: list[StoredPost], settings: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    if settings.get("active") and settings.get("formula_key") == "redrock_excel":
+        return rate_redrock_posts(posts, settings)
     return {post.post_id: rate_post(post, settings) for post in posts}

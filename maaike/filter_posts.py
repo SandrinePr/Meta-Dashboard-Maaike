@@ -254,7 +254,7 @@ def filter_search_payload(
             "totals": None,
         }
 
-    from maaike.rating import get_rating_settings, rate_post
+    from maaike.rating import get_rating_settings, rate_posts
 
     rating_settings = get_rating_settings(conn, client_id)
     posts = [
@@ -262,6 +262,7 @@ def filter_search_payload(
         for p in list_posts(conn, client_id)
         if p.platform in platforms and _in_date(p.published_at, date_from, date_to)
     ]
+    ratings = rate_posts(posts, rating_settings)
     comments = _list_comments(conn, client_id, platforms, date_from, date_to)
 
     results: list[dict] = []
@@ -272,7 +273,7 @@ def filter_search_payload(
                 _post_result(
                     post,
                     query="",
-                    formula_rating=rate_post(post, rating_settings),
+                    formula_rating=ratings[post.post_id],
                     client_id=client_id,
                 )
             )
@@ -284,7 +285,7 @@ def filter_search_payload(
                     post,
                     query=trimmed,
                     membership=membership,
-                    formula_rating=rate_post(post, rating_settings),
+                    formula_rating=ratings[post.post_id],
                     client_id=client_id,
                 )
                 results.append(item)

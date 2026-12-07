@@ -2480,6 +2480,19 @@ def create_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/clients/{client_id}/figma-planning/auto-link")
+    def figma_auto_link(client_id: int) -> dict:
+        from maaike.figma_planning import auto_link_reliable_items
+
+        try:
+            with transaction() as conn:
+                _require_client(conn, client_id)
+                result = auto_link_reliable_items(conn, client_id)
+                result["persist"] = _safe_persist_push(conn)
+                return result
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.get("/api/clients/{client_id}/figma-planning/items/{item_id}/suggestions")
     def figma_item_suggestions(client_id: int, item_id: int) -> dict:
         from maaike.figma_planning import suggest_post_matches
@@ -2840,7 +2853,7 @@ async def _resolve_excel_upload(client_id: int, file: UploadFile | None) -> Path
 def _posts_payload(client_id: int) -> dict:
     from maaike.feed import feed_card
     from maaike.filter_posts import build_channel_status
-    from maaike.rating import get_rating_settings, rate_post
+    from maaike.rating import get_rating_settings, rate_posts
     from maaike.thumbnails import cover_api_path
 
     with transaction() as conn:
@@ -2893,16 +2906,14 @@ def _posts_payload(client_id: int) -> dict:
     else:
         fetch_message = "Berichten ophalen blijft dicht tot deze klant is gekoppeld en gecontroleerd."
 
+    ratings = rate_posts(posts, rating_settings)
     rated_posts = []
     for post in posts:
-        formula = rate_post(post, rating_settings)
+        formula = ratings[post.post_id]
         cells = overview_record(post)
-        # Prefer live formula label in overview when active; keep Excel text in formula payload.
-        if rating_settings.get("active"):
+        if rating_settings.get("active") and formula.get("label"):
             cells = dict(cells)
             cells["Beoordeling"] = formula["label"]
-            if formula.get("score_known") and formula.get("score") is not None:
-                cells["Beoordeling"] = f"{formula['label']} ({formula['score']})"
         card = feed_card(post, formula_rating=formula, client_id=client_id)
         has_media = bool((post.media_urls or "").strip())
         rated_posts.append(

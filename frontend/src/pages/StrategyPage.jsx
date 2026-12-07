@@ -1056,6 +1056,26 @@ function FigmaPlanningPanel({ clientId, onError, onNotice }) {
           >
             Sync vanuit Figma
           </button>
+          <button
+            className="secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              api(`/api/clients/${clientId}/figma-planning/auto-link`, { method: "POST" })
+                .then((payload) => {
+                  onNotice(
+                    `${payload.linked || 0} kaarten gekoppeld. ${payload.needs_confirmation || 0} kaarten vragen een bevestiging.`,
+                  );
+                  return api(`/api/clients/${clientId}/figma-planning`);
+                })
+                .then((payload) => setOverview(payload))
+                .catch((exc) => onError(exc.message))
+                .finally(() => setBusy(false));
+            }}
+          >
+            Betrouwbare kaarten koppelen
+          </button>
         </div>
         <p className="hint">
           Gekoppeld: {connection.linked ? "ja" : "nee"}
@@ -1103,7 +1123,13 @@ function FigmaPlanningPanel({ clientId, onError, onNotice }) {
                     {item.hook_usable ? (item.hook_raw || "").slice(0, 48) : <span className="muted">niet bruikbaar</span>}
                   </td>
                   <td>
-                    {item.linked_post_id ? `post #${item.linked_post_id}` : item.link_status || "ongelinkt"}
+                    {item.linked_post_id
+                      ? `Gekoppeld aan post #${item.linked_post_id}`
+                      : item.suggested_post_id
+                        ? `Suggestie: post #${item.suggested_post_id}`
+                        : item.link_status === "needs_confirmation"
+                          ? "Handmatig bevestigen"
+                          : "Nog niet gekoppeld"}
                   </td>
                   <td>
                     <button

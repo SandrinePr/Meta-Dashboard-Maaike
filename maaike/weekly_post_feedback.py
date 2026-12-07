@@ -1,7 +1,9 @@
 """Weekly Claude insight and action for each client's own posts.
 
-Runs Monday 01:00 Europe/Amsterdam. Only posts from the previous 7 days that
-do not already have an insight or action. Does not start when
+Runs Sunday 23:30 Europe/Amsterdam, after the Sunday post sync and the weekend
+competitor crawls. If that sync is still running, the pass waits and a Monday
+07:00 fallback tries once. Only posts from the previous 7 days that do not
+already have an insight or action. Does not start when
 MAAIKE_DISABLE_SCHEDULERS is set. Does not run on import.
 """
 
@@ -83,6 +85,19 @@ def posts_due(conn, client_id: int, *, now: datetime | None = None) -> list[int]
     return [int(row["id"]) for row in rows]
 
 
+def _sunday_sync_busy(conn) -> bool:
+    """True while the Sunday fetch still has to finish or resume."""
+    try:
+        row = conn.execute(
+            "SELECT status FROM sunday_fetch_run ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    except Exception:
+        return False
+    if row is None:
+        return False
+    return str(row["status"] or "") in {"running", "resume"}
+
+
 def run_weekly_post_feedback(*, now: datetime | None = None) -> dict[str, Any]:
     """One pass over all clients. Safe to call again in the same ISO week: already recorded clients are skipped."""
     if _disabled():
@@ -100,6 +115,11 @@ def run_weekly_post_feedback(*, now: datetime | None = None) -> dict[str, Any]:
     week = _week_key(moment)
     done: list[dict[str, Any]] = []
     try:
+        with transaction() as conn:
+            if _sunday_sync_busy(conn):
+                detail = "Zondagse synchronisatie is nog niet klaar. De insight-ronde wacht."
+                _last_event.update({"at": datetime.now(tz=AMSTERDAM).isoformat(), "action": "waiting_for_sync", "detail": detail})
+                return {"ok": False, "skipped": True, "detail": detail}
         with transaction() as conn:
             _ensure_table(conn)
             ensure_analysis_tables(conn)
@@ -144,7 +164,7 @@ def run_weekly_post_feedback(*, now: datetime | None = None) -> dict[str, Any]:
 
 
 def start_weekly_post_feedback() -> None:
-    """Register the Monday job. Does not run a pass immediately."""
+    """Register the Sunday job and a Monday fallback. Does not run a pass immediately."""
     global _started
     if _disabled():
         _last_event.update(
@@ -164,8 +184,16 @@ def start_weekly_post_feedback() -> None:
         sched = BackgroundScheduler(timezone=AMSTERDAM)
         sched.add_job(
             run_weekly_post_feedback,
-            CronTrigger(day_of_week="mon", hour=1, minute=0, timezone=AMSTERDAM),
+            CronTrigger(day_of_week="sun", hour=23, minute=30, timezone=AMSTERDAM),
             id="weekly_post_insight_action",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+        sched.add_job(
+            run_weekly_post_feedback,
+            CronTrigger(day_of_week="mon", hour=7, minute=0, timezone=AMSTERDAM),
+            id="weekly_post_insight_action_fallback",
             replace_existing=True,
             max_instances=1,
             coalesce=True,
@@ -176,6 +204,6 @@ def start_weekly_post_feedback() -> None:
             {
                 "at": datetime.now(tz=AMSTERDAM).isoformat(),
                 "action": "scheduled",
-                "detail": "Elke maandag om 01:00. Er is nu geen ronde gestart.",
+                "detail": "Elke zondag om 23:30, na de synchronisatie. Maandag 07:00 alleen als de zondagse ronde nog niet klaar was. Er is nu geen ronde gestart.",
             }
         )

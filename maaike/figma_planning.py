@@ -134,7 +134,9 @@ def ensure_figma_tables(conn) -> None:
             hook_raw TEXT NOT NULL DEFAULT '',
             hook_usable INTEGER NOT NULL DEFAULT 0,
             brief_excerpt TEXT NOT NULL DEFAULT '',
+            post_link TEXT NOT NULL DEFAULT '',
             linked_post_id INTEGER,
+            suggested_post_id INTEGER,
             link_status TEXT NOT NULL DEFAULT 'unlinked',
             raw_json TEXT NOT NULL DEFAULT '{}',
             updated_at TEXT NOT NULL,
@@ -147,6 +149,11 @@ def ensure_figma_tables(conn) -> None:
             ON figma_planning_items(client_id, period_year, period_month, code);
         """
     )
+    cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(figma_planning_items)").fetchall()}
+    if "post_link" not in cols:
+        conn.execute("ALTER TABLE figma_planning_items ADD COLUMN post_link TEXT NOT NULL DEFAULT ''")
+    if "suggested_post_id" not in cols:
+        conn.execute("ALTER TABLE figma_planning_items ADD COLUMN suggested_post_id INTEGER")
 
 
 def figma_source_url(file_key: str, node_id: str = "") -> str:
@@ -220,6 +227,7 @@ def parse_brief_fields(brief_text: str) -> dict[str, Any]:
 
     format_raw = ""
     pillar_raw = ""
+    link = ""
     m_fmt = re.search(
         r"Content format:\s*(.*?)\s*Contentpijler:",
         text,
@@ -237,6 +245,17 @@ def parse_brief_fields(brief_text: str) -> dict[str, Any]:
     elif "Contentpijler:" in text:
         after = text.split("Contentpijler:", 1)[1]
         pillar_raw = _clean_field(after.split("Wat moet", 1)[0])
+    m_link = re.search(r"(?:^|\n|\s)Link:\s*(https?://\S+)", text, flags=re.IGNORECASE)
+    if m_link:
+        link = _clean_field(m_link.group(1)).rstrip(".,)")
+    if not link:
+        m_url = re.search(
+            r"https?://(?:www\.)?(?:instagram\.com|facebook\.com|linkedin\.com)/\S+",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if m_url:
+            link = _clean_field(m_url.group(0)).rstrip(".,)")
 
     return {
         "platform_hint": platform_hint,
@@ -245,6 +264,7 @@ def parse_brief_fields(brief_text: str) -> dict[str, Any]:
         "format_usable": is_usable_classification(format_raw),
         "pillar_raw": pillar_raw,
         "pillar_usable": is_usable_classification(pillar_raw),
+        "post_link": link,
         "brief_excerpt": _clean_field(text)[:1200],
     }
 
@@ -359,6 +379,8 @@ def _item_out(row) -> dict[str, Any]:
         "pillar_usable": bool(row["pillar_usable"]),
         "hook_raw": row["hook_raw"],
         "hook_usable": bool(row["hook_usable"]),
+        "post_link": str(row["post_link"] or "") if "post_link" in row.keys() else "",
+        "suggested_post_id": row["suggested_post_id"] if "suggested_post_id" in row.keys() else None,
         "brief_excerpt": row["brief_excerpt"],
         "linked_post_id": row["linked_post_id"],
         "link_status": row["link_status"],
@@ -419,6 +441,7 @@ def upsert_planning_items(conn, client_id: int, items: list[dict[str, Any]]) -> 
             str(raw.get("hook_raw") or ""),
             1 if raw.get("hook_usable") else 0,
             str(raw.get("brief_excerpt") or "")[:2000],
+            str(raw.get("post_link") or ""),
             json.dumps(raw.get("raw") or {}, ensure_ascii=False)[:20000],
             now,
         )
@@ -429,9 +452,9 @@ def upsert_planning_items(conn, client_id: int, items: list[dict[str, Any]]) -> 
                     client_id, node_id, source_url, page_name, page_node_id,
                     period_year, period_month, code, content_kind, platform_hint,
                     format_raw, format_usable, pillar_raw, pillar_usable,
-                    hook_raw, hook_usable, brief_excerpt, linked_post_id, link_status,
+                    hook_raw, hook_usable, brief_excerpt, post_link, linked_post_id, link_status,
                     raw_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'unlinked', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'unlinked', ?, ?)
                 """,
                 payload,
             )
@@ -444,7 +467,7 @@ def upsert_planning_items(conn, client_id: int, items: list[dict[str, Any]]) -> 
                     period_year = ?, period_month = ?, code = ?, content_kind = ?,
                     platform_hint = ?, format_raw = ?, format_usable = ?,
                     pillar_raw = ?, pillar_usable = ?, hook_raw = ?, hook_usable = ?,
-                    brief_excerpt = ?, raw_json = ?, updated_at = ?
+                    brief_excerpt = ?, post_link = ?, raw_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -464,6 +487,7 @@ def upsert_planning_items(conn, client_id: int, items: list[dict[str, Any]]) -> 
                     payload[15],
                     payload[16],
                     payload[17],
+                    payload[18],
                     now,
                     existing["id"],
                 ),
@@ -536,6 +560,7 @@ def parse_items_from_metadata_xml(
                 "pillar_usable": brief_fields["pillar_usable"],
                 "hook_raw": hook_fields["hook_raw"],
                 "hook_usable": hook_fields["hook_usable"],
+                "post_link": brief_fields.get("post_link") or "",
                 "brief_excerpt": brief_fields["brief_excerpt"],
                 "raw": {"section_name": section_name},
             }
@@ -624,6 +649,7 @@ def _walk_sections(node: dict[str, Any], page_name: str, page_id: str, file_key:
                 "pillar_usable": brief_fields["pillar_usable"],
                 "hook_raw": hook_fields["hook_raw"],
                 "hook_usable": hook_fields["hook_usable"],
+                "post_link": brief_fields.get("post_link") or "",
                 "brief_excerpt": brief_fields["brief_excerpt"],
                 "raw": {"section_name": name},
             }
@@ -757,6 +783,14 @@ def suggest_post_matches(conn, client_id: int, item_id: int, limit: int = 12) ->
         raise ValueError("Planning item not found.")
     item = _item_out(row)
     posts = list_posts(conn, client_id)
+    scored: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for post in posts:
+        ranked = rank_post_for_item(item, post)
+        if ranked is None:
+            continue
+        seen.add(post.post_id)
+        scored.append(ranked)
     year = item.get("period_year")
     month = item.get("period_month")
     kind = (item.get("content_kind") or "").lower()
@@ -805,7 +839,7 @@ def suggest_post_matches(conn, client_id: int, item_id: int, limit: int = 12) ->
         # Without month/week overlap, content-kind-only matches stay weak and capped lower.
         if not same_month and score > 0:
             reasons.append("outside planning month")
-        if score <= 0:
+        if score <= 0 or post.post_id in seen:
             continue
         confidence = "low"
         if same_month and target_week and any("same week letter" in r for r in reasons):
@@ -880,6 +914,77 @@ def content_kinds_compatible(figma_kind: str | None, post_kind: str | None) -> b
     return a == b
 
 
+def normalize_social_link(url: str) -> str:
+    text = str(url or "").strip().lower()
+    if not text:
+        return ""
+    text = text.split("?")[0].split("#")[0].rstrip("/")
+    return text.replace("://www.", "://")
+
+
+def _fold_text(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+
+
+def item_social_link(item: dict[str, Any]) -> str:
+    link = str(item.get("post_link") or "").strip()
+    if not link:
+        link = str(parse_brief_fields(item.get("brief_excerpt") or "").get("post_link") or "")
+    return normalize_social_link(link)
+
+
+def _hook_in_caption(hook: str, caption: str) -> bool:
+    folded_hook = _fold_text(hook)
+    folded_caption = _fold_text(caption)
+    if len(folded_hook) < 20 or not folded_caption:
+        return False
+    needle = folded_hook[:48]
+    return needle in folded_caption or (len(folded_caption) >= 20 and folded_caption[:48] in folded_hook)
+
+
+def _same_planning_month(item: dict[str, Any], published_at: str) -> bool:
+    year = item.get("period_year")
+    month = item.get("period_month")
+    if not year or not month:
+        return False
+    day = _parse_publish_date(str(published_at or ""))
+    return bool(day and day.year == int(year) and day.month == int(month))
+
+
+def rank_post_for_item(item: dict[str, Any], post) -> dict[str, Any] | None:
+    """Score one post. A social link or a unique long hook can be reliable. Week codes cannot."""
+    reasons: list[str] = []
+    reliable = False
+    link = item_social_link(item)
+    permalink = normalize_social_link(getattr(post, "permalink", "") or "")
+    if link and permalink and link == permalink:
+        reasons.append("zelfde socialmedialink")
+        reliable = True
+    hook = item.get("hook_raw") if item.get("hook_usable") else ""
+    if hook and _hook_in_caption(str(hook), getattr(post, "caption", "") or ""):
+        reasons.append("hook komt voor in de berichttekst")
+        if _same_planning_month(item, getattr(post, "published_at", "") or "") or not item.get("period_month"):
+            reliable = True
+        else:
+            reasons.append("berichttekst komt overeen, publicatiemaand wijkt af")
+    if not reasons:
+        return None
+    return {
+        "post_id": post.post_id,
+        "platform": post.platform,
+        "published_at": post.published_at,
+        "content_kind": post.content_kind,
+        "permalink": post.permalink,
+        "format_name": post.format_name,
+        "pillar_name": post.pillar_name,
+        "hook": post.hook,
+        "caption_preview": (post.caption or "")[:120],
+        "reasons": reasons,
+        "reliable": reliable,
+        "confidence": "high" if reliable else "low",
+    }
+
+
 def preview_link_to_post(conn, client_id: int, item_id: int, post_id: int) -> dict[str, Any]:
     """Show which post fields would change — never claims auto-overwrite of filled values."""
     from maaike.repository import list_posts
@@ -932,6 +1037,18 @@ def preview_link_to_post(conn, client_id: int, item_id: int, post_id: int) -> di
     consider("format", item["format_raw"] if item["format_usable"] else "", post.format_name, item["format_usable"])
     consider("pillar", item["pillar_raw"] if item["pillar_usable"] else "", post.pillar_name, item["pillar_usable"])
     consider("hook", item["hook_raw"] if item["hook_usable"] else "", post.hook, item["hook_usable"])
+    if not item["format_usable"] and not (post.format_name or "").strip():
+        meta_format = content_kind_label(post.content_kind)
+        if meta_format and meta_format != "onbekend":
+            changes.append(
+                {
+                    "field": "format",
+                    "action": "fill",
+                    "from": "",
+                    "to": meta_format,
+                    "source": "meta_post_type",
+                }
+            )
 
     figma_label = content_kind_label(item.get("content_kind"))
     published_label = content_kind_label(post.content_kind)
@@ -1074,6 +1191,109 @@ def apply_link_to_post(
                 (item_id,),
             ).fetchone()
         ),
+    }
+
+
+def _week_candidates(item: dict[str, Any], posts, claimed: set[int]) -> list:
+    """Posts in the same planning week. A hint for confirmation, never an automatic link."""
+    year = item.get("period_year")
+    month = item.get("period_month")
+    target = week_letter_from_code(item.get("code"))
+    if not year or not month or not target:
+        return []
+    found = []
+    for post in posts:
+        if post.post_id in claimed:
+            continue
+        day = _parse_publish_date(str(post.published_at or ""))
+        if not day or day.year != int(year) or day.month != int(month):
+            continue
+        if week_letter_for_date(day, year=int(year), month=int(month)) != target:
+            continue
+        if not content_kinds_compatible(item.get("content_kind"), post.content_kind):
+            continue
+        found.append(post)
+    return found
+
+
+def auto_link_reliable_items(conn, client_id: int) -> dict[str, Any]:
+    """Link a card only when one post matches by link or by a unique hook.
+
+    Other cards stay unlinked and keep their suggestion list for manual confirmation.
+    Clicks are never copied from Figma.
+    """
+    ensure_figma_tables(conn)
+    from maaike.repository import list_posts
+
+    posts = list_posts(conn, client_id)
+    rows = conn.execute(
+        "SELECT * FROM figma_planning_items WHERE client_id = ? ORDER BY id",
+        (client_id,),
+    ).fetchall()
+    claimed = {
+        int(row["linked_post_id"])
+        for row in rows
+        if row["linked_post_id"] and row["link_status"] == "linked_confirmed"
+    }
+    linked = 0
+    needs_confirmation = 0
+    untouched = 0
+    details: list[dict[str, Any]] = []
+    for row in rows:
+        if row["link_status"] == "linked_confirmed" and row["linked_post_id"]:
+            details.append({"id": row["id"], "code": row["code"], "result": "already_linked"})
+            continue
+        item = _item_out(row)
+        matches = [rank for post in posts if (rank := rank_post_for_item(item, post))]
+        reliable = [match for match in matches if match["reliable"] and match["post_id"] not in claimed]
+        if len(reliable) == 1:
+            post_id = int(reliable[0]["post_id"])
+            apply_link_to_post(
+                conn,
+                client_id,
+                int(row["id"]),
+                post_id,
+                confirm=True,
+                accept_content_kind_mismatch=True,
+            )
+            claimed.add(post_id)
+            linked += 1
+            details.append({"id": row["id"], "code": row["code"], "result": "linked", "post_id": post_id})
+            continue
+        suggestion_id = int(matches[0]["post_id"]) if len(matches) == 1 else None
+        week_posts = _week_candidates(item, posts, claimed)
+        if suggestion_id is None and len(week_posts) == 1:
+            suggestion_id = int(week_posts[0].post_id)
+        uncertain = bool(matches or week_posts)
+        if uncertain:
+            needs_confirmation += 1
+            result = "needs_confirmation"
+        else:
+            untouched += 1
+            result = "no_match"
+        conn.execute(
+            """
+            UPDATE figma_planning_items
+            SET suggested_post_id = ?, link_status = ?, updated_at = ?
+            WHERE id = ? AND client_id = ?
+            """,
+            (suggestion_id, "needs_confirmation" if uncertain else "unlinked", _now(), row["id"], client_id),
+        )
+        details.append(
+            {
+                "id": row["id"],
+                "code": row["code"],
+                "result": result,
+                "candidates": len(matches),
+                "suggested_post_id": suggestion_id,
+            }
+        )
+    return {
+        "linked": linked,
+        "needs_confirmation": needs_confirmation,
+        "no_match": untouched,
+        "details": details,
+        "paid_ai": False,
     }
 
 

@@ -1,13 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, API_URL } from "../api.js";
 import { postIso, toIsoDate } from "../postMetrics.js";
 import PostAnalysisPanel from "../components/PostAnalysisPanel.jsx";
 import ResultCard from "../components/ResultCard.jsx";
 
 /** Normalize Publicatiedatum cells (ISO or DD-MM-YYYY) to YYYY-MM-DD for filters/sort. */
+function fitNote(element) {
+  if (!element) return;
+  element.style.height = "auto";
+  element.style.height = `${element.scrollHeight}px`;
+}
+
 function NoteFields({ clientId, post }) {
   const feedback = post.latest_feedback || {};
   const cells = post.cells || {};
+  const insightRef = useRef(null);
+  const actionRef = useRef(null);
   const [insight, setInsight] = useState(feedback.insight_text || cells.Insight || "");
   const [action, setAction] = useState(feedback.action_text || cells.Actie || "");
   const [mark, setMark] = useState("");
@@ -15,6 +23,10 @@ function NoteFields({ clientId, post }) {
     setInsight(feedback.insight_text || cells.Insight || "");
     setAction(feedback.action_text || cells.Actie || "");
   }, [feedback.insight_text, feedback.action_text, cells.Insight, cells.Actie]);
+  useEffect(() => {
+    fitNote(insightRef.current);
+    fitNote(actionRef.current);
+  }, [insight, action]);
   async function save() {
     if (!insight.trim() && !action.trim()) return;
     await api(`/api/clients/${clientId}/posts/${post.id}/analysis/insight`, {
@@ -26,10 +38,10 @@ function NoteFields({ clientId, post }) {
   return (
     <>
       <td>
-        <textarea className="cell-note" rows={2} value={insight} placeholder="Waarom gebeurt dit" onChange={(event) => setInsight(event.target.value)} onBlur={save} />
+        <textarea ref={insightRef} className="cell-note" rows={2} value={insight} placeholder="Waarom gebeurt dit" onChange={(event) => setInsight(event.target.value)} onBlur={save} />
       </td>
       <td>
-        <textarea className="cell-note" rows={2} value={action} placeholder="Wat doen we de volgende keer anders" onChange={(event) => setAction(event.target.value)} onBlur={save} />
+        <textarea ref={actionRef} className="cell-note" rows={2} value={action} placeholder="Wat doen we de volgende keer anders" onChange={(event) => setAction(event.target.value)} onBlur={save} />
         {mark ? <span className="hint"> {mark}</span> : null}
       </td>
     </>
@@ -79,6 +91,30 @@ function PostFeedback({ clientId, post }) {
 function dutchUnsetLabel(label) {
   if (!label || label === "not set" || label === "not available") return "Nog niet ingevuld";
   return label;
+}
+
+function usableLabel(value) {
+  const text = String(value || "").trim();
+  if (!text || text === "not set" || /^n\.?v\.?t\.?$/i.test(text)) return "";
+  return text;
+}
+
+function ratingClass(rating) {
+  const color = rating?.color;
+  if (color === "green") return "rating-goed";
+  if (color === "orange") return "rating-gemiddeld";
+  if (color === "red") return "rating-slecht";
+  return "";
+}
+
+function metaTypeLabel(kind) {
+  const raw = String(kind || "").toLowerCase();
+  if (raw.includes("reel")) return "reel";
+  if (raw.includes("carousel") || raw.includes("album")) return "carrousel";
+  if (raw.includes("story")) return "story";
+  if (raw === "image" || raw === "photo") return "afbeelding";
+  if (raw === "video") return "video";
+  return "";
 }
 
 function metricValue(post, name) {
@@ -618,6 +654,9 @@ export default function PostsPage({
               >
                 ✎
               </button>
+              {overview.rating_settings?.active ? (
+                <span className="formula-set" title="Formule ingesteld" aria-label="Formule ingesteld">✓</span>
+              ) : null}
             </div>
           </div>
           {filtersOpen ? (
@@ -841,13 +880,13 @@ export default function PostsPage({
                         </div>
                       </div>
                     </td>
-                    <td>{cells.Contentformat && cells.Contentformat !== "not set" ? cells.Contentformat : "—"}</td>
-                    <td>{cells.Contentpijler && cells.Contentpijler !== "not set" ? cells.Contentpijler : "—"}</td>
+                    <td>{usableLabel(post.format_name) || usableLabel(cells.Contentformat) || metaTypeLabel(post.content_kind) || "—"}</td>
+                    <td>{usableLabel(post.pillar_name) || usableLabel(cells.Contentpijler) || "—"}</td>
                     <td className="col-hook">
                       {hook ? <p className="hook-text" title={hook}>{hook}</p> : "—"}
                     </td>
                     <td>{post.formula_rating?.score_known ? post.formula_rating.score : "—"}</td>
-                    <td>{post.formula_rating?.label || cells.Beoordeling || "—"}</td>
+                    <td className={ratingClass(post.formula_rating)}>{post.formula_rating?.label || ""}</td>
                     {STAT_COLUMNS.filter(([key]) => visibleStats.includes(key)).map(([key]) => (
                       <td key={key} className="num">{metricText(metricValue(post, key))}</td>
                     ))}
@@ -871,13 +910,7 @@ export default function PostsPage({
                     <p key={key}>{label}: {metricText(metricValue(post, key))}</p>
                   ))}
                   <p>Totale interacties: {interactionTotal(post)}</p>
-                  <button
-                    className="linkish"
-                    type="button"
-                    onClick={() => setFeedbackPostId((current) => (current === post.id ? null : post.id))}
-                  >
-                    Bekijk feedback
-                  </button>
+                  <p className={ratingClass(post.formula_rating)}>{post.formula_rating?.label || ""}</p>
                 </article>
               );
             })}
@@ -1748,6 +1781,32 @@ export function RatingSettingsPanel({ client, summary, onSaved, onError, startOp
           onChange={(e) => setSettings({ ...settings, profile_name: e.target.value })}
         />
       </label>
+      {settings.formula_key === "redrock_excel" ? (
+        <div className="filters-row">
+          {[
+            ["instagram_views", "Instagram weergaven-norm"],
+            ["linkedin_views", "LinkedIn weergaven-norm"],
+            ["linkedin_clicks", "LinkedIn klikken-norm"],
+            ["good_ratio", "Goed vanaf (deel van de mediaan)"],
+            ["average_ratio", "Slecht onder (deel van de mediaan)"],
+          ].map(([key, label]) => (
+            <label key={key}>
+              {label}
+              <input
+                type="number"
+                step="0.01"
+                value={settings.redrock?.[key] ?? ""}
+                onChange={(event) =>
+                  setSettings({
+                    ...settings,
+                    redrock: { ...settings.redrock, [key]: event.target.value },
+                  })
+                }
+              />
+            </label>
+          ))}
+        </div>
+      ) : null}
       <label>
         Delen door
         <select
@@ -1808,13 +1867,14 @@ export function RatingSettingsPanel({ client, summary, onSaved, onError, startOp
             save({
               profile_name: settings.profile_name,
               formula_key: settings.formula_key,
-              is_provisional: true,
+              is_provisional: settings.formula_key !== "redrock_excel",
               weights: settings.weights,
               denominator_metric: settings.denominator_metric,
               good_min: settings.good_min,
               average_min: settings.average_min,
               min_age_hours: settings.min_age_hours,
               notes: settings.notes,
+              redrock: settings.redrock,
               active: false,
             })
           }
@@ -1829,13 +1889,14 @@ export function RatingSettingsPanel({ client, summary, onSaved, onError, startOp
             save({
               profile_name: settings.profile_name,
               formula_key: settings.formula_key,
-              is_provisional: true,
+              is_provisional: settings.formula_key !== "redrock_excel",
               weights: settings.weights,
               denominator_metric: settings.denominator_metric,
               good_min: settings.good_min,
               average_min: settings.average_min,
               min_age_hours: settings.min_age_hours,
               notes: settings.notes,
+              redrock: settings.redrock,
               active: true,
             })
           }
