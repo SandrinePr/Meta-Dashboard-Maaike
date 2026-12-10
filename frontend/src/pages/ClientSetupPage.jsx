@@ -87,10 +87,10 @@ function incompleteReviewLabels(source, notApplicable) {
   }).map((group) => group.tab);
 }
 
-function reviewContinueMessage(labels) {
+function reviewInfoMessage(labels) {
   if (!labels.length) return "";
-  if (labels.length === 1) return `Vul ${labels[0]} in, of vink Niet van toepassing aan.`;
-  return `Vul deze velden in of vink Niet van toepassing aan: ${labels.join(", ")}.`;
+  if (labels.length === 1) return `${labels[0]} is nog leeg. Je kunt toch verdergaan.`;
+  return `Deze velden zijn nog leeg: ${labels.join(", ")}. Je kunt toch verdergaan.`;
 }
 
 function reviewGroupValue(group, source, editing) {
@@ -686,12 +686,9 @@ export default function ClientSetupPage({
         ...(strategy?.strategy_fields || {}),
       };
   const firstStepsReady =
-    nameOk &&
-    websiteOk &&
-    metaConnected &&
-    Boolean(strategy?.strategy_pdf?.available) &&
-    incompleteReviewLabels(reviewSource, notApplicable).length === 0;
+    nameOk && websiteOk && metaConnected && Boolean(strategy?.strategy_pdf?.available);
   const canFinish = firstStepsReady && figmaConnected;
+  const reviewInfo = reviewInfoMessage(incompleteReviewLabels(reviewSource, notApplicable));
 
   function stepStatus(stepId) {
     if (stepId === 1) {
@@ -1044,26 +1041,6 @@ export default function ClientSetupPage({
       try {
         await readWebsite(activeId, websiteDraftRef.current, { force: false });
       } catch {
-        return;
-      }
-    }
-    if (nextStep > step && nextStep >= 4) {
-      const current = strategyRef.current || strategy;
-      const source = proposalDraft
-        ? {
-            ...(proposalDraft.start_answers || {}),
-            ...(proposalDraft.strategy_fields || {}),
-          }
-        : {
-            ...(current?.start_answers || {}),
-            ...(answersDraftRef.current || {}),
-            ...(current?.strategy_fields || {}),
-          };
-      const message = reviewContinueMessage(
-        incompleteReviewLabels(source, notApplicableMap(current?.strategy_fields)),
-      );
-      if (message) {
-        setLocalError(message);
         return;
       }
     }
@@ -1663,17 +1640,10 @@ export default function ClientSetupPage({
   }
 
   async function finishSetup() {
-    const finishMessage = reviewContinueMessage(incompleteReviewLabels(reviewSource, notApplicable));
-    if (finishMessage) {
-      setLocalError(finishMessage);
-      setStep(3);
-      return;
-    }
     if (!canFinish) {
       setLocalError("Rond eerst de verplichte onderdelen af voordat je afrondt.");
       if (!nameOk || !websiteOk || !metaConnected) setStep(1);
       else if (!strategy?.strategy_pdf?.available) setStep(2);
-      else if (incompleteReviewLabels(reviewSource, notApplicable).length) setStep(3);
       else setStep(4);
       return;
     }
@@ -1705,7 +1675,7 @@ export default function ClientSetupPage({
           if (String(source[question.key] || "").trim()) continue;
           const group = REVIEW_GROUPS.find((item) => item.keys.includes(question.key));
           if (!group) continue;
-          if (flags[group.keys[0]] || reviewGroupValue(group, source, false).trim()) flags[question.key] = true;
+          flags[question.key] = true;
         }
         fields.not_applicable = flags;
         await api(`/api/clients/${activeId}/strategy`, {
@@ -2682,6 +2652,7 @@ export default function ClientSetupPage({
               ? "Dit is het concept uit de PDF. Bestaande gegevens blijven staan tot je bevestigt."
               : "Er staat nog geen PDF-concept klaar. Upload eerst de onboarding-PDF."}
           </p>
+          {reviewInfo ? <p className="banner">{reviewInfo}</p> : null}
           <div className="stack">
             {REVIEW_GROUPS.map((group) => {
               const source = proposalDraft
@@ -2700,22 +2671,24 @@ export default function ClientSetupPage({
                 <div key={group.tab} className="review-block">
                   <div className="setup-block-head">
                     <h4>{group.tab}</h4>
-                    <label className="hint">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(notApplicable[group.keys[0]])}
-                        onChange={(event) => setNotApplicable(group.keys, event.target.checked)}
-                      />
-                      Niet van toepassing
-                    </label>
-                    <button
-                      className="secondary"
-                      type="button"
-                      aria-label={`${group.tab} aanpassen`}
-                      onClick={() => setEditingGroup(editing ? "" : group.tab)}
-                    >
-                      ✎
-                    </button>
+                    <div className="review-field-tools">
+                      <button
+                        className="secondary"
+                        type="button"
+                        aria-label={`${group.tab} aanpassen`}
+                        onClick={() => setEditingGroup(editing ? "" : group.tab)}
+                      >
+                        ✎
+                      </button>
+                      <label className="review-na">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(notApplicable[group.keys[0]])}
+                          onChange={(event) => setNotApplicable(group.keys, event.target.checked)}
+                        />
+                        <span>Niet van toepassing</span>
+                      </label>
+                    </div>
                   </div>
                   <GrowingText
                     value={editing ? text : shown}

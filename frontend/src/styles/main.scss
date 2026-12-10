@@ -1914,6 +1914,50 @@ body.theme-light {
   font-weight: 600;
 }
 
+.review-field-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.review-field-tools .secondary {
+  width: auto;
+  min-width: 2.25rem;
+  min-height: 2rem;
+  padding: 0.15rem 0.55rem;
+  line-height: 1;
+}
+
+.review-na {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+
+  input[type="checkbox"] {
+    appearance: auto;
+    -webkit-appearance: checkbox;
+    width: 14px;
+    height: 14px;
+    min-height: 14px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    flex: 0 0 14px;
+    accent-color: $cta;
+    cursor: pointer;
+    background: transparent;
+  }
+}
+
 .pdf-progress {
   display: flex;
   align-items: center;
