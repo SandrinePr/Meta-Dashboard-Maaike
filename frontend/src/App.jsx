@@ -23,21 +23,6 @@ const DAILY_NAV = [
   ["reports_analysis", "Rapporten"],
 ];
 
-const TITLES = {
-  start: "Overzicht",
-  strategy: "Doelen en strategie",
-  reports_analysis: "Rapporten",
-  comparison: "Concurrenten",
-  social_posts: "Posts",
-  results: "Resultaten",
-  settings: "Instellingen",
-  tech_admin: "Technisch beheer",
-  client_settings: "Alle klanten",
-  client_setup: "Klant inrichten",
-  client_prompts: "Klantprompts",
-  planning: "Planningen",
-};
-
 const DAILY_PAGES = new Set(["social_posts", "reports_analysis"]);
 
 const REPORTS_TABS = new Set(["reports"]);
@@ -600,15 +585,6 @@ export default function App() {
     }
   }
 
-  const namedPages = {
-    start: "Overzicht",
-    social_posts: "Posts",
-    comparison: "Concurrenten",
-    reports_analysis: "Rapporten",
-  };
-  let pageTitle = TITLES[page] || APP_NAME;
-  if (selected && namedPages[page]) pageTitle = `${namedPages[page]} van ${selected.name}`;
-
   if (popupReturn) {
     return (
       <MetaPopupCloser
@@ -748,10 +724,6 @@ export default function App() {
 
       <main className="main">
         <section className="panel">
-          <h1 className="page-bar">
-            <span>{pageTitle}</span>
-            {selected && !namedPages[page] ? <span>{selected.name}</span> : null}
-          </h1>
           {notice && page !== "social_posts" && page !== "comparison" ? (
             <p className="banner">{notice}</p>
           ) : null}

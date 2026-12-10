@@ -1948,8 +1948,7 @@ export default function ClientSetupPage({
 
       {step === 2 ? (
         <section className="stack">
-          <div className="card stack">
-            <h3 style={{ margin: 0 }}>Canva-onboarding · {name || client?.name || "deze klant"}</h3>
+          <div className="stack">
             <section className="card stack" id="setup-onboarding-pdf">
               <div className="setup-block-head">
                 <h4>Canva-onboarding-PDF</h4>
@@ -2646,7 +2645,6 @@ export default function ClientSetupPage({
 
       {step === 3 ? (
         <section className="card stack">
-          <h3>3. Gegevens controleren</h3>
           <p className="hint">
             {proposalDraft
               ? "Dit is het concept uit de PDF. Bestaande gegevens blijven staan tot je bevestigt."
@@ -2715,7 +2713,6 @@ export default function ClientSetupPage({
 
       {step === 4 ? (
         <section className="card stack">
-          <h3>4. Figma en afronden</h3>
           <div className="setup-block-head">
             <h4>Figma-koppeling</h4>
             <StatusPill kind={figmaConnected ? "ready" : "todo"} label={figmaConnected ? "Uitgelezen" : "Verplicht"} />
