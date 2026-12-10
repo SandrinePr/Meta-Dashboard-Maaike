@@ -531,6 +531,445 @@ def normalize_extracted_text(value: str) -> str:
     return "\n\n".join(cleaned).strip()
 
 
+_PLATFORM_NAMES = (
+    "linkedin",
+    "instagram",
+    "facebook",
+    "tiktok",
+    "pinterest",
+    "youtube",
+    "threads",
+)
+_GOAL_HEADING = re.compile(
+    r"(?i)^(?:\d+[.)]\s*)?(?:doelen(?:\s+en\s+kpi['’]?s)?|kpi['’]?s?|"
+    r"gewenste social(?:resultaten)?|social doelen|doelstellingen)\b"
+)
+_GOAL_SECTION_STOP = re.compile(
+    r"(?i)^(?:\d+[.)]\s*)?(?:content\s*strategie|contentkeuzes|content\s*pijlers|tone of voice|"
+    r"schrijfstijl|stories?|doelgroep|bedrijfsomschrijving|over het bedrijf|concurrenten|"
+    r"inzet\s*(?:&|en)\s*frequentie|platforms?|"
+    r"kanalen|beschikbaar beeld|beeldmateriaal|frequentie|samenwerkingen|contactpersonen|"
+    r"reactiebeleid|onderscheidend|website|sectoren|werkgebied|producten)\b"
+)
+_CONTENT_HEADING = re.compile(r"(?i)^(?:\d+[.)]\s*)?content\s*strategie\b")
+_PILLAR_HEADING = re.compile(r"(?i)^(?:\d+[.)]\s*)?content\s*pijlers\b")
+_TONE_HEADING = re.compile(r"(?i)^(?:\d+[.)]\s*)?tone of voice\b")
+_COMPETITOR_HEADING = re.compile(r"(?i)^(?:\d+[.)]\s*)?concurrenten\b")
+_COMP_NAME_HEADER = re.compile(r"(?i)^(?:naam|concurrent(?:en)?)\b")
+_COMP_LABELS = (
+    ("Don'ts", re.compile(r"(?i)^don['’]?ts\b|^donts\b")),
+    ("Do's", re.compile(r"(?i)^do['’]?s\b")),
+    ("Overig", re.compile(r"(?i)^overig(?:e informatie)?\b|^toelichting\b|^opmerking\b")),
+)
+_INZET_HEADING = re.compile(r"(?i)^(?:\d+[.)]\s*)?inzet\s*(?:&|en)\s*frequentie\b")
+_INZET_COLUMN = re.compile(
+    r"(?i)^(?:platform|platforms|kanaal|kanalen|frequentie|inzet|opmerking|toelichting|type|"
+    r"credit\s*verdeling|creditverdeling|credits?)\b"
+)
+_CREDIT_HEADER = re.compile(r"(?i)^(?:credit\s*verdeling|creditverdeling|credits?)\b")
+_CREDIT_VALUE = re.compile(r"(?i)(\d+(?:[.,]\d+)?\s*%|\d+(?:[.,]\d+)?\s*credits?)")
+_FREQUENCY_LINE = re.compile(r"(?i)\bper\s+(?:week|maand|dag)|wekelijks|maandelijks|\d+\s*x\b")
+_CHANNEL_PATTERNS = (
+    ("LinkedIn", re.compile(r"(?i)\blinked\s*in\b")),
+    ("Instagram", re.compile(r"(?i)\binsta(?:gram)?\b")),
+    ("Facebook", re.compile(r"(?i)\bfacebook\b|\bfb\b")),
+    ("TikTok", re.compile(r"(?i)\btik\s*tok\b")),
+    ("Pinterest", re.compile(r"(?i)\bpinterest\b")),
+    ("YouTube", re.compile(r"(?i)\byou\s*tube\b")),
+    ("Threads", re.compile(r"(?i)\bthreads\b")),
+    ("Twitter", re.compile(r"(?i)\btwitter\b")),
+    ("Snapchat", re.compile(r"(?i)\bsnapchat\b")),
+    ("WhatsApp", re.compile(r"(?i)\bwhats\s*app\b")),
+    ("Google Business", re.compile(r"(?i)\bgoogle\s+business\b")),
+    ("Nieuwsbrief", re.compile(r"(?i)\bnieuwsbrief\b|\bnewsletter\b")),
+)
+_PLATFORM_BLOCK = re.compile(
+    r"(?im)(?:^|(?<=[.!?;]\s))(linkedin|instagram|facebook|tiktok|pinterest|youtube|threads)\b"
+)
+
+
+def _platform_labels(text: str) -> set[str]:
+    return {name for name in _PLATFORM_NAMES if name in str(text or "").casefold()}
+
+
+def _goals_section(source: str) -> str:
+    """Text under a doelen/KPI heading, until the next other section."""
+    lines = str(source or "").splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if _GOAL_HEADING.search(line.strip()):
+            start = index + 1
+            break
+    if start is None:
+        return ""
+    chunk: list[str] = []
+    for line in lines[start:]:
+        if chunk and _GOAL_SECTION_STOP.search(line.strip()):
+            break
+        chunk.append(line)
+    return "\n".join(chunk).strip()
+
+
+def _platform_blocks(pool: str, wanted: set[str]) -> list[str]:
+    """Slices that start at a platform name and belong to the missing set."""
+    text = str(pool or "").strip()
+    if not text or not wanted:
+        return []
+    matches = list(_PLATFORM_BLOCK.finditer(text))
+    blocks: list[str] = []
+    for index, match in enumerate(matches):
+        name = match.group(1).casefold()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        if name in wanted:
+            block = text[match.start() : end].strip()
+            if block:
+                blocks.append(block)
+    return blocks
+
+
+def _complete_platform_goals(
+    answers: dict[str, str],
+    fields: dict[str, str],
+    source_text: str,
+) -> None:
+    """Keep every platform's goals and KPIs, not only the first or LinkedIn."""
+    section = _goals_section(source_text)
+    if not section:
+        return
+    covered = _platform_labels(
+        "\n".join(
+            [
+                answers.get("gewenste_socialresultaten", ""),
+                fields.get("korte_termijn_doelen", ""),
+                fields.get("lange_termijn_doelen", ""),
+            ]
+        )
+    )
+    missing = _platform_labels(section) - covered
+    if not missing:
+        return
+    kept: list[str] = []
+    for block in _platform_blocks(section, missing):
+        cleaned = normalize_extracted_text(block)
+        if cleaned and _value_is_in_source(cleaned, source_text):
+            kept.append(cleaned)
+    if not kept:
+        return
+    extra = "\n\n".join(kept)
+    current = str(answers.get("gewenste_socialresultaten") or "").strip()
+    answers["gewenste_socialresultaten"] = f"{current}\n\n{extra}".strip() if current else extra
+
+
+def _section_body(source: str, heading: re.Pattern[str]) -> str:
+    """Body under the first matching heading, until the next other section."""
+    lines = str(source or "").splitlines()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        match = heading.search(stripped)
+        if not match:
+            continue
+        rest = stripped[match.end() :].strip(" :–—-")
+        chunk = [rest] if rest else []
+        for follow in lines[index + 1 :]:
+            follow_stripped = follow.strip()
+            if follow_stripped and _GOAL_SECTION_STOP.search(follow_stripped) and not heading.search(follow_stripped):
+                break
+            chunk.append(follow)
+        return "\n".join(chunk).strip()
+    return ""
+
+
+def _complete_content_strategy(fields: dict[str, str], source_text: str) -> None:
+    """Fill contentkeuzes from either 'Contentstrategie' or 'Content strategie'."""
+    section = _section_body(source_text, _CONTENT_HEADING)
+    if not section:
+        return
+    cleaned = normalize_extracted_text(section)
+    if not cleaned or not _value_is_in_source(cleaned, source_text):
+        return
+    current = str(fields.get("contentkeuzes") or "").strip()
+    if not current or (len(cleaned) > len(current) + 40 and not _value_is_in_source(cleaned, current)):
+        fields["contentkeuzes"] = cleaned
+
+
+def _merge_content_text(strategy: str, pillars: str) -> str:
+    """Show both saved parts once. Neither part is dropped."""
+    left = str(strategy or "").strip()
+    right = str(pillars or "").strip()
+    if not right or right in left:
+        return left
+    if not left or left in right:
+        return right
+    return f"{left}\n\n{right}"
+
+
+def _complete_content_pillars(fields: dict[str, str], source_text: str) -> None:
+    """Fill contentpijlers from Contentpijlers or Content pijlers, without dropping strategy text."""
+    section = _section_body(source_text, _PILLAR_HEADING)
+    if not section:
+        return
+    cleaned = normalize_extracted_text(section)
+    if not cleaned or not _value_is_in_source(cleaned, source_text):
+        return
+    strategy = str(fields.get("contentkeuzes") or "")
+    if strategy.strip() and cleaned in strategy:
+        return
+    current = str(fields.get("contentpijlers") or "").strip()
+    if not current or (len(cleaned) > len(current) + 40 and cleaned not in current):
+        fields["contentpijlers"] = cleaned
+
+
+def _complete_tone_of_voice(answers: dict[str, str], source_text: str) -> None:
+    """Fill tone of voice from the slide titled Tone of voice, not from other slides."""
+    section = _section_body(source_text, _TONE_HEADING)
+    if not section:
+        return
+    cleaned = normalize_extracted_text(section)
+    if not cleaned or not _value_is_in_source(cleaned, source_text):
+        return
+    current = str(answers.get("tone_of_voice") or "").strip()
+    if current and _value_is_in_source(current, cleaned) and len(cleaned) <= len(current) + 40:
+        return
+    answers["tone_of_voice"] = cleaned
+
+
+def _inzet_section(source: str) -> str:
+    """Table under Inzet & Frequentie. Column headers are not the next slide."""
+    lines = str(source or "").splitlines()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        match = _INZET_HEADING.search(stripped)
+        if not match:
+            continue
+        rest = stripped[match.end() :].strip(" :–—-&")
+        chunk = [rest] if rest else []
+        for follow in lines[index + 1 :]:
+            follow_stripped = follow.strip()
+            if (
+                follow_stripped
+                and _GOAL_SECTION_STOP.search(follow_stripped)
+                and not _INZET_HEADING.search(follow_stripped)
+                and not _INZET_COLUMN.search(follow_stripped)
+            ):
+                break
+            chunk.append(follow)
+        return "\n".join(chunk).strip()
+    return ""
+
+
+def _channels_in_order(text: str) -> list[str]:
+    found: list[tuple[int, str]] = []
+    for label, pattern in _CHANNEL_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            found.append((match.start(), label))
+    found.sort(key=lambda item: item[0])
+    return [label for _, label in found]
+
+
+def _complete_inzet_platforms(answers: dict[str, str], source_text: str) -> None:
+    """Fill platforms with every channel from the Inzet & Frequentie table."""
+    section = _inzet_section(source_text)
+    if not section:
+        return
+    found = _channels_in_order(section)
+    if not found:
+        return
+    listed = ", ".join(found)
+    current = str(answers.get("platforms") or "")
+    missing = [name for name in found if name.casefold() not in current.casefold()]
+    if not current.strip() or missing or not _value_is_in_source(current, section):
+        answers["platforms"] = listed
+
+
+def _is_inzet_header(line: str) -> bool:
+    text = str(line or "").strip()
+    if not text or _channels_in_order(text):
+        return False
+    return bool(_INZET_COLUMN.search(text) or _CREDIT_HEADER.search(text))
+
+
+def _credit_pairs(section: str) -> list[tuple[str, str]]:
+    """Pair each platform with its credit from the Inzet & Frequentie table."""
+    lines = [line.strip() for line in str(section or "").splitlines() if line.strip()]
+    header_at = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if _CREDIT_HEADER.search(line) and not _channels_in_order(line)
+        ),
+        None,
+    )
+    if header_at is not None:
+        values: list[str] = []
+        for follow in lines[header_at + 1 :]:
+            if _is_inzet_header(follow):
+                break
+            if _FREQUENCY_LINE.search(follow) and not _CREDIT_VALUE.search(follow):
+                break
+            match = _CREDIT_VALUE.search(follow)
+            if match:
+                values.append(match.group(1).strip())
+        names = _channels_in_order("\n".join(lines))
+        if names and values and len(names) == len(values):
+            return list(zip(names, values))
+    pairs: list[tuple[str, str]] = []
+    pending = ""
+    for line in lines:
+        if _is_inzet_header(line):
+            continue
+        names = _channels_in_order(line)
+        match = _CREDIT_VALUE.search(line)
+        if names:
+            pending = names[0]
+            if match and not _FREQUENCY_LINE.search(line):
+                pairs.append((pending, match.group(1).strip()))
+                pending = ""
+            continue
+        if pending and match and not (_FREQUENCY_LINE.search(line) and "%" not in line and "credit" not in line.casefold()):
+            pairs.append((pending, match.group(1).strip()))
+            pending = ""
+    return pairs
+
+
+def _complete_inzet_credits(answers: dict[str, str], source_text: str) -> None:
+    """Fill credit verdeling with each platform's credits from the Inzet table."""
+    section = _inzet_section(source_text)
+    pairs = _credit_pairs(section)
+    if not pairs:
+        return
+    rendered = "\n".join(f"{name}: {value}" for name, value in pairs)
+    current = str(answers.get("frequentie_beperkingen") or "")
+    missing = [
+        name
+        for name, value in pairs
+        if name.casefold() not in current.casefold() or value.casefold() not in current.casefold()
+    ]
+    if not current.strip() or missing:
+        answers["frequentie_beperkingen"] = rendered
+
+
+def _competitor_label(line: str) -> tuple[str, str]:
+    """Return (label, remainder). Remainder is empty when the line is only the label."""
+    text = str(line or "").strip()
+    for label, pattern in _COMP_LABELS:
+        match = pattern.search(text)
+        if match:
+            return label, text[match.end() :].strip(" :–—-")
+    return "", ""
+
+
+def _render_competitors(blocks: list[dict[str, object]]) -> str:
+    chunks: list[str] = []
+    for block in blocks:
+        rows: list[str] = []
+        name = str(block.get("name") or "").strip()
+        if name:
+            rows.append(name)
+        grouped: list[tuple[str, list[str]]] = []
+        for label, text in block.get("parts") or []:
+            piece = str(text or "").strip()
+            if not piece:
+                continue
+            if grouped and grouped[-1][0] == label:
+                grouped[-1][1].append(piece)
+            else:
+                grouped.append((str(label), [piece]))
+        for label, pieces in grouped:
+            rows.append(f"{label}: " + " ".join(pieces))
+        if rows:
+            chunks.append("\n".join(rows))
+    return "\n\n".join(chunks)
+
+
+def _column_competitors(lines: list[str]) -> str:
+    headers = [(index, _competitor_label(lines[index])[0]) for index in range(len(lines)) if _competitor_label(lines[index]) == (_competitor_label(lines[index])[0], "")]
+    headers = [(index, label) for index, label in headers if label]
+    labels = [label for _, label in headers]
+    if len(labels) < 1 or len(labels) != len(set(labels)):
+        return ""
+    if not any(label in {"Do's", "Don'ts"} for label in labels):
+        return ""
+    names = [
+        line
+        for line in lines[: headers[0][0]]
+        if not _COMP_NAME_HEADER.search(line)
+    ]
+    columns: dict[str, list[str]] = {}
+    for index, (start, label) in enumerate(headers):
+        end = headers[index + 1][0] if index + 1 < len(headers) else len(lines)
+        columns[label] = lines[start + 1 : end]
+    if not names or any(len(values) != len(names) for values in columns.values()):
+        return ""
+    blocks = [
+        {"name": name, "parts": [(label, columns[label][row]) for _, label in headers]}
+        for row, name in enumerate(names)
+    ]
+    return _render_competitors(blocks)
+
+
+def _row_competitors(lines: list[str]) -> str:
+    blocks: list[dict[str, object]] = []
+    current: dict[str, object] | None = None
+    bucket = ""
+
+    def next_line(index: int) -> str:
+        for follow in lines[index + 1 :]:
+            if follow.strip():
+                return follow
+        return ""
+
+    for index, line in enumerate(lines):
+        if _COMP_NAME_HEADER.search(line) and not _competitor_label(line)[0]:
+            continue
+        label, rest = _competitor_label(line)
+        if label and not rest:
+            if current is None:
+                current = {"name": "", "parts": []}
+                blocks.append(current)
+            bucket = label
+            continue
+        if label and rest:
+            if current is None:
+                current = {"name": "", "parts": []}
+                blocks.append(current)
+            current["parts"].append((label, rest))
+            bucket = label
+            continue
+        if _competitor_label(next_line(index))[0] == "Do's":
+            current = {"name": line, "parts": []}
+            blocks.append(current)
+            bucket = ""
+            continue
+        if current is None:
+            current = {"name": line, "parts": []}
+            blocks.append(current)
+            continue
+        current["parts"].append((bucket or "Overig", line))
+    return _render_competitors(blocks)
+
+
+def _format_competitors(section: str) -> str:
+    lines = [line.strip() for line in str(section or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    return _column_competitors(lines) or _row_competitors(lines)
+
+
+def _complete_competitors(fields: dict[str, str], source_text: str) -> None:
+    """Fill concurrenten only from the Concurrenten slide, one competitor per block."""
+    section = _section_body(source_text, _COMPETITOR_HEADING)
+    if not section:
+        return
+    rendered = _format_competitors(section)
+    if not rendered:
+        return
+    current = str(fields.get("concurrenten") or "").strip()
+    if current and _value_is_in_source(current, rendered) and len(rendered) <= len(current) + 40:
+        return
+    fields["concurrenten"] = rendered
+
+
 def _value_is_in_source(value: str, source: str) -> bool:
     folded = " ".join(source.casefold().split())
     snippet = " ".join(str(value or "").casefold().split())
@@ -590,11 +1029,18 @@ def suggest_fields_with_ai(text: str) -> dict[str, dict[str, str]]:
         + ". Betekenis: website = url; bedrijfsomschrijving = wie het bedrijf is; "
         "sectoren = branche; geografische_regio = werkgebied; producten_diensten = aanbod; "
         "onderscheidend_vermogen = waarom dit merk anders is, geen locatielijst; "
-        "doelgroep = voor wie; gewenste_socialresultaten, korte_termijn_doelen en lange_termijn_doelen = doelen en KPI's; "
-        "contentkeuzes = contentstrategie; contentpijlers = de pijlers zelf; "
-        "tone_of_voice = schrijfstijl, geen Stories-planning; platforms = kanalen zoals Instagram of Facebook; "
-        "beschikbaar_beeld = beeldmateriaal; frequentie_beperkingen = hoe vaak er gepubliceerd wordt; "
-        "concurrenten = andere merken; tags_samenwerkingen = samenwerkingen; "
+        "doelgroep = voor wie; gewenste_socialresultaten, korte_termijn_doelen en lange_termijn_doelen = doelen en KPI's. "
+        "Neem bij doelen en KPI's elk platform uit de PDF over, met de doelen en KPI's die bij dat platform horen. "
+        "Niet alleen LinkedIn en niet alleen het eerste kanaal. Instagram, Facebook, TikTok en andere kanalen horen er net zo bij. "
+        "Zet een termijn alleen in korte_termijn_doelen of lange_termijn_doelen als de PDF die termijn expliciet noemt. "
+        "contentkeuzes = de tekst onder Contentstrategie of Content strategie, beide schrijfwijzen; "
+        "contentpijlers = de tekst onder Contentpijlers of Content pijlers; "
+        "beide horen bij het veld Contentstrategie en contentpijlers en blijven allebei bewaard; "
+        "tone_of_voice = alleen de tekst van de slide met de titel Tone of voice, niet uit Stories of andere onderdelen; "
+        "platforms = alle kanalen uit de tabel op de slide Inzet & Frequentie, ook als de titel Inzet en Frequentie is; "
+        "beschikbaar_beeld = beeldmateriaal; "
+        "frequentie_beperkingen = de creditverdeling per platform uit de tabel op de slide Inzet & Frequentie, niet de plaatsingsfrequentie; "
+        "concurrenten = alleen de slide Concurrenten, elke concurrent onder elkaar met de bijbehorende do's, don'ts en overige informatie, niet uit andere slides; tags_samenwerkingen = samenwerkingen; "
         "contactpersonen = contact; reactiebeleid = reacties op comments. "
         "Kopieer de zinnen uit de PDF. Zet een lege string als het onderwerp ontbreekt. Verzin niets.\n\n"
         + text[:20000]
@@ -634,7 +1080,14 @@ def suggest_fields_from_document(file_bytes: bytes) -> dict[str, dict[str, str]]
     prompt = (
         "Lees alleen deze PDF. Antwoord met één JSON-object. Sleutels: "
         + ", ".join(keys)
-        + ". Zet een sleutel op een lege string als die informatie niet in de PDF staat. Verzin niets."
+        + ". Bij doelen en KPI's neem je elk platform over met zijn eigen doelen en KPI's, niet alleen LinkedIn. "
+        "Contentstrategie en Content strategie zijn hetzelfde onderdeel. "
+        "Neem ook Contentpijlers of Content pijlers apart over in contentpijlers. "
+        "tone_of_voice komt alleen van de slide met de titel Tone of voice, niet van Stories. "
+        "platforms = alle kanalen uit de tabel op de slide Inzet & Frequentie. "
+        "frequentie_beperkingen = de creditverdeling per platform uit diezelfde tabel, niet de plaatsingsfrequentie. "
+        "concurrenten komt alleen van de slide Concurrenten, met elke concurrent onder elkaar. "
+        "Zet een sleutel op een lege string als die informatie niet in de PDF staat. Verzin niets."
     )
     base = __import__("os").getenv("CLAUDE_API_BASE", "").strip() or "https://api.anthropic.com"
     response = requests.post(
@@ -685,6 +1138,14 @@ def _parse_ai_fields(raw: str, source_text: str | None) -> dict[str, dict[str, s
         value = str(parsed.get(key) or "").strip()
         if value and (source_text is None or _value_is_in_source(value, source_text)):
             fields[key] = normalize_extracted_text(value)
+    if source_text:
+        _complete_platform_goals(answers, fields, source_text)
+        _complete_content_strategy(fields, source_text)
+        _complete_content_pillars(fields, source_text)
+        _complete_tone_of_voice(answers, source_text)
+        _complete_inzet_platforms(answers, source_text)
+        _complete_inzet_credits(answers, source_text)
+        _complete_competitors(fields, source_text)
     return {"start_answers": answers, "strategy_fields": fields}
 
 
@@ -714,7 +1175,14 @@ def suggest_fields_with_images(images: list[bytes]) -> dict[str, dict[str, str]]
             "text": (
                 "Lees alleen deze pagina-afbeeldingen. Antwoord met één JSON-object. Sleutels: "
                 + ", ".join(keys)
-                + ". Lege string als het er niet staat. Verzin niets."
+                + ". Bij doelen en KPI's neem je elk platform over met zijn eigen doelen en KPI's, niet alleen LinkedIn. "
+                "Contentstrategie en Content strategie zijn hetzelfde onderdeel. "
+                "Neem ook Contentpijlers of Content pijlers apart over in contentpijlers. "
+                "tone_of_voice komt alleen van de slide met de titel Tone of voice, niet van Stories. "
+                "platforms = alle kanalen uit de tabel op de slide Inzet & Frequentie. "
+                "frequentie_beperkingen = de creditverdeling per platform uit diezelfde tabel, niet de plaatsingsfrequentie. "
+                "concurrenten komt alleen van de slide Concurrenten, met elke concurrent onder elkaar. "
+                "Lege string als het er niet staat. Verzin niets."
             ),
         }
     )
@@ -1039,9 +1507,15 @@ def strategy_overview(conn, client_id: int) -> dict[str, Any]:
             "id": "content_platforms",
             "title": "Content, platforms & frequentie",
             "items": [
-                {"label": "Contentkeuzes", "value": fields.get("contentkeuzes") or ""},
+                {
+                    "label": "Contentstrategie en contentpijlers",
+                    "value": _merge_content_text(
+                        fields.get("contentkeuzes") or "",
+                        fields.get("contentpijlers") or "",
+                    ),
+                },
                 {"label": "Platforms", "value": answers.get("platforms") or ""},
-                {"label": "Frequentie/beperkingen", "value": answers.get("frequentie_beperkingen") or ""},
+                {"label": "Credit verdeling", "value": answers.get("frequentie_beperkingen") or ""},
             ],
         },
         {

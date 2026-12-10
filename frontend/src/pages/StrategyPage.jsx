@@ -10,6 +10,16 @@ function dutchSaveError(exc) {
   return raw.length < 160 ? raw : "Opslaan lukte niet";
 }
 
+function mergedContentText(source) {
+  const strategy = String(source?.contentkeuzes ?? "");
+  const pillars = String(source?.contentpijlers ?? "");
+  if (!pillars.trim()) return strategy;
+  if (!strategy.trim()) return pillars;
+  if (strategy.includes(pillars.trim())) return strategy;
+  if (pillars.includes(strategy.trim())) return pillars;
+  return `${strategy.trim()}\n\n${pillars.trim()}`;
+}
+
 function statusClass(status) {
   if (status === "definitief") return "strategy-status is-final";
   if (status === "te_controleren") return "strategy-status is-review";
@@ -161,6 +171,22 @@ export default function StrategyPage({ client, initialTab = "specialist" }) {
     patchLocal((prev) => ({
       ...prev,
       strategy_fields: { ...(prev?.strategy_fields || {}), [key]: value },
+    }));
+  }
+
+  function setContentField(value) {
+    patchLocal((prev) => ({
+      ...prev,
+      strategy_fields: {
+        ...(prev?.strategy_fields || {}),
+        contentkeuzes: value,
+        contentpijlers: "",
+      },
+      public_strategy_fields: {
+        ...(prev?.public_strategy_fields || {}),
+        contentkeuzes: value,
+        contentpijlers: "",
+      },
     }));
   }
 
@@ -476,12 +502,34 @@ export default function StrategyPage({ client, initialTab = "specialist" }) {
               </label>
             ))}
             {Object.keys(publicFields).filter(
-              (k) => k !== "specialist_findings" && k !== "specialist_conclusions",
-            ).length ? (
+              (k) =>
+                k !== "specialist_findings" &&
+                k !== "specialist_conclusions" &&
+                k !== "contentkeuzes" &&
+                k !== "contentpijlers",
+            ).length ||
+            publicFields.contentkeuzes ||
+            publicFields.contentpijlers ? (
               <>
                 <h4>Overige strategieveelden</h4>
+                {publicFields.contentkeuzes || publicFields.contentpijlers ? (
+                  <label>
+                    Contentstrategie en contentpijlers
+                    <textarea
+                      rows={3}
+                      value={mergedContentText(publicFields)}
+                      onChange={(e) => setContentField(e.target.value)}
+                    />
+                  </label>
+                ) : null}
                 {Object.entries(publicFields)
-                  .filter(([key]) => key !== "specialist_findings" && key !== "specialist_conclusions")
+                  .filter(
+                    ([key]) =>
+                      key !== "specialist_findings" &&
+                      key !== "specialist_conclusions" &&
+                      key !== "contentkeuzes" &&
+                      key !== "contentpijlers",
+                  )
                   .map(([key, value]) => {
                     const text =
                       value == null ? "" : typeof value === "string" ? value : JSON.stringify(value, null, 2);

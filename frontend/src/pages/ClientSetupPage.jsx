@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, apiUrl } from "../api.js";
 import MetaConnectFlow from "../components/MetaConnectFlow.jsx";
 import { metaForDisplay } from "../metaLoginDisplay.js";
@@ -60,16 +60,65 @@ const REVIEW_GROUPS = [
   { tab: "Bedrijfsinformatie", keys: ["bedrijfsomschrijving", "website", "sectoren", "geografische_regio", "producten_diensten", "contactpersonen"] },
   { tab: "Doelgroep", keys: ["doelgroep"] },
   { tab: "Doelen en KPI's", keys: ["gewenste_socialresultaten", "korte_termijn_doelen", "lange_termijn_doelen"] },
-  { tab: "Contentstrategie", keys: ["contentkeuzes"] },
+  { tab: "Contentstrategie en contentpijlers", keys: ["contentkeuzes", "contentpijlers"] },
   { tab: "Tone of voice", keys: ["tone_of_voice"] },
   { tab: "Platforms", keys: ["platforms"] },
-  { tab: "Contentpijlers", keys: ["contentpijlers"] },
-  { tab: "Publicatiefrequentie", keys: ["frequentie_beperkingen"] },
+  { tab: "Credit verdeling", keys: ["frequentie_beperkingen"] },
   { tab: "Beschikbaar beeldmateriaal", keys: ["beschikbaar_beeld"] },
   { tab: "Samenwerkingen", keys: ["tags_samenwerkingen"] },
   { tab: "Concurrenten", keys: ["concurrenten"] },
   { tab: "Overige relevante gegevens", keys: ["onderscheidend_vermogen", "reactiebeleid"] },
 ];
+
+function notApplicableMap(fields) {
+  const raw = fields?.not_applicable;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const next = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value) next[key] = true;
+  }
+  return next;
+}
+
+function incompleteReviewLabels(source, notApplicable) {
+  return REVIEW_GROUPS.filter((group) => {
+    if (notApplicable?.[group.keys[0]]) return false;
+    return !reviewGroupValue(group, source, false).trim();
+  }).map((group) => group.tab);
+}
+
+function reviewContinueMessage(labels) {
+  if (!labels.length) return "";
+  if (labels.length === 1) return `Vul ${labels[0]} in, of vink Niet van toepassing aan.`;
+  return `Vul deze velden in of vink Niet van toepassing aan: ${labels.join(", ")}.`;
+}
+
+function reviewGroupValue(group, source, editing) {
+  const parts = group.keys.map((key) => String(source?.[key] ?? ""));
+  const restEmpty = parts.slice(1).every((part) => !part.trim());
+  if (editing && restEmpty) return parts[0];
+  return parts
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function reviewFieldSnapshot(fields) {
+  const next = {};
+  for (const group of REVIEW_GROUPS) {
+    for (const key of group.keys) next[key] = String(fields?.[key] ?? "");
+  }
+  return next;
+}
+
+function proposalSnapshot(fields) {
+  const pending = fields?.pending_proposal;
+  if (!pending || typeof pending !== "object") return {};
+  return {
+    start_answers: pending.start_answers || {},
+    strategy_fields: pending.strategy_fields || {},
+  };
+}
 
 function GrowingText({ value, editing, placeholder, onChange }) {
   const ref = useRef(null);
@@ -121,11 +170,12 @@ function StatusPill({ kind, label }) {
 }
 
 /** Mirror backend _pending_user_questions required keys for live form state. */
-function computeMissingRequired(answers, questions) {
+function computeMissingRequired(answers, questions, notApplicable) {
   const missing = [];
   for (const question of questions || []) {
     if (!question.required_for_complete) continue;
     const key = question.key;
+    if (notApplicable?.[key]) continue;
     const value = String(answers?.[key] || "").trim();
     if (!value) {
       missing.push(key);
@@ -157,6 +207,30 @@ function fillHint(label) {
   const text = String(label || "dit veld").trim();
   const lower = text.charAt(0).toLowerCase() + text.slice(1);
   return lower.startsWith("de ") ? `Vul ${lower} in` : `Vul de ${lower} in`;
+}
+
+const COMPANY_FIELDS = [
+  { key: "bedrijfsomschrijving", label: "Bedrijfsomschrijving" },
+  { key: "sectoren", label: "Sectoren" },
+  { key: "geografische_regio", label: "Geografisch werkgebied" },
+  { key: "producten_diensten", label: "Producten / diensten" },
+  { key: "contactpersonen", label: "Contactpersonen" },
+];
+
+function looksLikeWebsite(value) {
+  const text = String(value || "").trim();
+  if (!text || /\s/.test(text)) return false;
+  try {
+    const withScheme = /^https?:\/\//i.test(text) ? text : `https://${text}`;
+    const url = new URL(withScheme);
+    const host = url.hostname.toLowerCase().replace(/\.$/, "");
+    if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false;
+    if (/^(127\.|10\.|0\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) return false;
+    if (host.includes(":")) return false;
+    return host.includes(".");
+  } catch {
+    return false;
+  }
 }
 
 function dutchSaveError(exc) {
@@ -285,6 +359,10 @@ export default function ClientSetupPage({
     notes: "",
   });
   const nameRef = useRef(null);
+  const [websiteDraft, setWebsiteDraft] = useState("");
+  const websiteDraftRef = useRef("");
+  const lastReadWebsiteRef = useRef("");
+  const websiteReadInflightRef = useRef(null);
   const oauthSettledFromProps = useRef(false);
   const answersDraftRef = useRef({});
   const canvaDraftRef = useRef("");
@@ -383,11 +461,19 @@ export default function ClientSetupPage({
       const nextStrategy = {
         ...strat,
         start_answers: mergedAnswers,
-        missing_required: computeMissingRequired(mergedAnswers, strat.questions || []),
+        missing_required: computeMissingRequired(
+          mergedAnswers,
+          strat.questions || [],
+          notApplicableMap(strat.strategy_fields),
+        ),
       };
       answersDraftRef.current = mergedAnswers;
       strategyRef.current = nextStrategy;
       setStrategy(nextStrategy);
+      const nextWebsite = String(mergedAnswers.website || "").trim();
+      websiteDraftRef.current = nextWebsite;
+      setWebsiteDraft(nextWebsite);
+      if (!lastReadWebsiteRef.current && nextWebsite) lastReadWebsiteRef.current = nextWebsite;
       setProposalDraft(strat.pending_proposal || null);
       setFigma(fig);
       setComparison(cmp);
@@ -423,6 +509,9 @@ export default function ClientSetupPage({
       lastSyncedRef.current = {
         name: nameDraftRef.current || "",
         start_answers: strat.start_answers || {},
+        notApplicable: notApplicableMap(strat.strategy_fields),
+        reviewFields: reviewFieldSnapshot(strat.strategy_fields),
+        proposalFields: proposalSnapshot(strat.strategy_fields),
         canvaUrl: serverCanva,
         figmaUrl: serverFigmaUrl,
         figmaKey: serverFigmaKey,
@@ -445,6 +534,7 @@ export default function ClientSetupPage({
     setImportNote("");
     setSaveStatus("idle");
     dirtyRef.current = false;
+    lastReadWebsiteRef.current = "";
     if (autosaveTimerRef.current) {
       window.clearTimeout(autosaveTimerRef.current);
       autosaveTimerRef.current = null;
@@ -574,11 +664,7 @@ export default function ClientSetupPage({
 
   const answers = strategy?.start_answers || {};
   const questions = strategy?.questions || [];
-  const requiredQuestions = questions.filter((q) => q.required_for_complete);
-  const missingRequired = useMemo(
-    () => computeMissingRequired(answers, questions),
-    [answers, questions],
-  );
+  const notApplicable = notApplicableMap(strategy?.strategy_fields);
   const targets = strategy?.targets || [];
   const competitors = (comparison?.competitors || [])
     .map((c) => (typeof c === "string" ? c : c.username || c.name || ""))
@@ -588,99 +674,28 @@ export default function ClientSetupPage({
   const figmaFilled = figmaConnected;
   const metaConnected = Boolean(meta?.connected);
   const nameOk = Boolean((name || "").trim()) && Boolean(activeId);
-  const strategyReady = Boolean(strategy?.strategy_pdf?.available) && !proposalDraft;
-
-  const checklist = useMemo(() => {
-    const items = [
-      {
-        key: "name",
-        label: "Klantgegevens",
-        required: true,
-        kind: nameOk ? "ready" : "todo",
-        status: nameOk ? "Klaar" : "Nog invullen",
-        detail: nameOk ? name.trim() : "Vul de klantnaam in.",
-      },
-      {
-        key: "meta",
-        label: "Facebook en Instagram",
-        required: true,
-        kind: metaConnected ? "ready" : meta?.pages ? "review" : "todo",
-        status: metaConnected ? "Klaar" : meta?.pages ? "Controleren" : "Nog koppelen",
-        detail: metaConnected
-          ? `${meta.page_name || "Facebook"}${meta.ig_username ? ` · @${meta.ig_username}` : ""}`
-          : "Nog niet gekoppeld. Selecteren in de zijbalk telt niet als koppeling.",
-      },
-      {
-        key: "onboarding_pdf",
-        label: "Canva-onboarding-PDF",
-        required: true,
-        kind: strategy?.strategy_pdf?.available ? "ready" : "todo",
-        status: strategy?.strategy_pdf?.available ? "Klaar" : "Nog uploaden",
-        detail: strategy?.strategy_pdf?.filename || "Upload het onboardingdocument als PDF.",
-      },
-      {
-        key: "strategy",
-        label: "Strategie en klantcontext",
-        required: true,
-        kind: strategyReady ? "ready" : proposalDraft ? "review" : "todo",
-        status: strategyReady ? "Klaar" : proposalDraft ? "Controleren" : "Nog invullen",
-        detail: strategyReady
-          ? "De gecontroleerde PDF-gegevens zijn opgeslagen."
-          : proposalDraft
-            ? "Het PDF-concept wacht op bevestiging."
-            : "Upload de onboarding-PDF en bevestig de gegevens.",
-      },
-      {
-        key: "figma",
-        label: "Figma-koppeling",
-        required: true,
-        kind: figmaFilled ? "ready" : "todo",
-        status: figmaFilled ? "Klaar" : "Nog koppelen",
-        detail: figmaConnected
-          ? figma.connection.file_name || figma.connection.file_key
-          : figmaUrl.trim() || figmaKey.trim() || "Nog geen Figma-koppeling.",
-      },
-      {
-        key: "competitors",
-        label: "Concurrenten",
-        required: false,
-        kind: competitors.length ? "ready" : "optional",
-        status: competitors.length ? "Klaar" : "Optioneel",
-        detail: competitors.length
-          ? competitors.map((c) => {
-              const text = String(c).replace(/^@/, "");
-              return /^[a-z0-9._]+$/i.test(text) && !/\s/.test(text) ? `@${text}` : text;
-            }).join(", ")
-          : String(strategy?.strategy_fields?.concurrenten || "").trim() || "Nog geen concurrenten.",
-      },
-    ];
-    return items;
-  }, [
-    nameOk,
-    name,
-    metaConnected,
-    meta,
-    missingRequired,
-    requiredQuestions.length,
-    strategyReady,
-    proposalDraft,
-    targets,
-    canvaFilled,
-    canvaUrl,
-    figmaFilled,
-    figmaConnected,
-    figmaUrl,
-    figmaKey,
-    figma,
-    competitors,
-  ]);
-
-  const blocking = checklist.filter((item) => item.required && item.kind !== "ready");
-  const canFinish = blocking.length === 0;
+  const websiteValue = String(answers.website || websiteDraft || "").trim();
+  const websiteOk = looksLikeWebsite(websiteValue);
+  const reviewSource = proposalDraft
+    ? {
+        ...(proposalDraft.start_answers || {}),
+        ...(proposalDraft.strategy_fields || {}),
+      }
+    : {
+        ...(answers || {}),
+        ...(strategy?.strategy_fields || {}),
+      };
+  const firstStepsReady =
+    nameOk &&
+    websiteOk &&
+    metaConnected &&
+    Boolean(strategy?.strategy_pdf?.available) &&
+    incompleteReviewLabels(reviewSource, notApplicable).length === 0;
+  const canFinish = firstStepsReady && figmaConnected;
 
   function stepStatus(stepId) {
     if (stepId === 1) {
-      if (!nameOk) return { kind: "todo", label: "Nog invullen" };
+      if (!nameOk || !websiteOk) return { kind: "todo", label: "Nog invullen" };
       if (metaConnected) return { kind: "ready", label: "Klaar" };
       if (meta?.pages) return { kind: "review", label: "Controleren" };
       return { kind: "todo", label: "Nog koppelen" };
@@ -691,8 +706,11 @@ export default function ClientSetupPage({
         : { kind: "todo", label: "Nog uploaden" };
     }
     if (stepId === 3) {
+      if (!incompleteReviewLabels(reviewSource, notApplicable).length) {
+        return { kind: "ready", label: "Klaar" };
+      }
       if (proposalDraft) return { kind: "review", label: "Controleren" };
-      return strategyReady ? { kind: "ready", label: "Klaar" } : { kind: "todo", label: "Nog controleren" };
+      return { kind: "todo", label: "Nog controleren" };
     }
     return canFinish ? { kind: "ready", label: "Klaar" } : { kind: "todo", label: "Nog afronden" };
   }
@@ -736,9 +754,15 @@ export default function ClientSetupPage({
       const previous = lastSyncedRef.current;
       const needsName =
         draft.name && (!previous || draft.name !== String(previous.name || "").trim());
+      const notApplicable = notApplicableMap((strategyRef.current || {}).strategy_fields);
+      const reviewFields = reviewFieldSnapshot((strategyRef.current || {}).strategy_fields);
+      const proposalFields = proposalSnapshot((strategyRef.current || {}).strategy_fields);
       const needsStrategy =
         !previous ||
         !snapshotEquals(draft.start_answers, previous.start_answers || {}) ||
+        !snapshotEquals(notApplicable, previous.notApplicable || {}) ||
+        !snapshotEquals(reviewFields, previous.reviewFields || {}) ||
+        !snapshotEquals(proposalFields, previous.proposalFields || {}) ||
         draft.canvaUrl !== String(previous.canvaUrl || "").trim();
       const figmaResolved = resolveFigma(draft.figmaUrl, draft.figmaKey);
       const prevFigma = resolveFigma(previous?.figmaUrl, previous?.figmaKey);
@@ -797,7 +821,11 @@ export default function ClientSetupPage({
           const nextStrategy = {
             ...payload,
             start_answers: nextAnswers,
-            missing_required: computeMissingRequired(nextAnswers, payload.questions || []),
+            missing_required: computeMissingRequired(
+              nextAnswers,
+              payload.questions || [],
+              notApplicableMap(payload.strategy_fields),
+            ),
           };
           strategyRef.current = nextStrategy;
           setStrategy(nextStrategy);
@@ -829,6 +857,9 @@ export default function ClientSetupPage({
           lastSyncedRef.current = {
             name: draft.name,
             start_answers: draft.start_answers,
+            notApplicable,
+            reviewFields,
+            proposalFields,
             canvaUrl: draft.canvaUrl,
             figmaUrl: figmaResolved.url || draft.figmaUrl,
             figmaKey: figmaResolved.key || draft.figmaKey,
@@ -842,6 +873,9 @@ export default function ClientSetupPage({
         lastSyncedRef.current = {
           name: draft.name,
           start_answers: draft.start_answers,
+          notApplicable,
+          reviewFields,
+          proposalFields,
           canvaUrl: draft.canvaUrl,
           figmaUrl: figmaResolved.url || draft.figmaUrl,
           figmaKey: figmaResolved.key || draft.figmaKey,
@@ -864,13 +898,89 @@ export default function ClientSetupPage({
     return queued;
   }
 
+  function onWebsiteChange(value) {
+    websiteDraftRef.current = value;
+    setWebsiteDraft(value);
+    answersDraftRef.current = { ...(answersDraftRef.current || {}), website: value };
+    if (activeId && (strategyRef.current || strategy)) setAnswer("website", value);
+  }
+
+  async function readWebsite(id, rawWebsite, { force = false, manageBusy = true } = {}) {
+    const website = String(rawWebsite ?? websiteDraftRef.current ?? "").trim();
+    if (!id) {
+      const message = "Maak eerst de klant aan.";
+      setLocalError(message);
+      throw new Error(message);
+    }
+    if (!looksLikeWebsite(website)) {
+      const message = "Vul een geldig webadres in, bijvoorbeeld www.voorbeeld.nl.";
+      setLocalError(message);
+      throw new Error(message);
+    }
+    if (!force && website === lastReadWebsiteRef.current) return null;
+    if (websiteReadInflightRef.current) return websiteReadInflightRef.current;
+    const run = (async () => {
+      if (manageBusy) setBusy("website");
+      setLocalError("");
+      try {
+        if (id === activeId) await flushAutosave().catch(() => {});
+        const payload = await api(`/api/clients/${id}/strategy/website-company`, {
+          method: "POST",
+          body: { website },
+        });
+        const next = payload.strategy || {};
+        const savedWebsite = String(next.start_answers?.website || website).trim();
+        lastReadWebsiteRef.current = savedWebsite;
+        websiteDraftRef.current = savedWebsite;
+        setWebsiteDraft(savedWebsite);
+        if (id === activeId) {
+          answersDraftRef.current = next.start_answers || {};
+          strategyRef.current = next;
+          setStrategy(next);
+          lastSyncedRef.current = {
+            ...(lastSyncedRef.current || {}),
+            name: String(nameDraftRef.current || "").trim(),
+            start_answers: next.start_answers || {},
+            notApplicable: notApplicableMap(next.strategy_fields),
+            reviewFields: reviewFieldSnapshot(next.strategy_fields),
+            proposalFields: proposalSnapshot(next.strategy_fields),
+            canvaUrl: String(next.strategy_fields?.canva_strategy_url || canvaDraftRef.current || "").trim(),
+            figmaUrl: figmaUrlDraftRef.current || "",
+            figmaKey: figmaKeyDraftRef.current || "",
+          };
+          dirtyRef.current = false;
+          setSaveStatus("saved");
+        }
+        if (payload.note) setLocalNotice(payload.note);
+        return payload;
+      } catch (exc) {
+        const message = exc.message || dutchSaveError(exc);
+        setLocalError(message);
+        throw exc instanceof Error ? exc : new Error(message);
+      } finally {
+        if (manageBusy) setBusy("");
+      }
+    })();
+    websiteReadInflightRef.current = run;
+    try {
+      return await run;
+    } finally {
+      if (websiteReadInflightRef.current === run) websiteReadInflightRef.current = null;
+    }
+  }
+
   async function createClient(event) {
     event?.preventDefault?.();
     setLocalError("");
     onError("");
     const trimmed = String(nameDraftRef.current || name || "").trim();
+    const website = String(websiteDraftRef.current || "").trim();
     if (!trimmed) {
       setLocalError("Vul een klantnaam in.");
+      return;
+    }
+    if (!looksLikeWebsite(website)) {
+      setLocalError("Vul een geldig webadres in, bijvoorbeeld www.voorbeeld.nl.");
       return;
     }
     if (activeId) {
@@ -881,6 +991,13 @@ export default function ClientSetupPage({
     setBusy("name");
     try {
       const created = await api("/api/clients", { method: "POST", body: { name: trimmed } });
+      let readNote = "";
+      try {
+        const read = await readWebsite(created.id, website, { force: true, manageBusy: false });
+        readNote = read?.note ? ` ${read.note}` : "";
+      } catch {
+        // readWebsite already shows the error. The client still exists and fields stay editable.
+      }
       setClientId(created.id);
       nameDraftRef.current = created.name;
       setName(created.name);
@@ -889,8 +1006,8 @@ export default function ClientSetupPage({
       setStep(1);
       setSaveStatus("saved");
       const notice = created.already_exists
-        ? `“${created.name}” stond er al. Je gaat verder met die klant.`
-        : `“${created.name}” is aangemaakt.`;
+        ? `“${created.name}” stond er al. Je gaat verder met die klant.${readNote}`
+        : `“${created.name}” is aangemaakt.${readNote}`;
       setLocalNotice(notice);
       onNotice(notice);
     } catch (exc) {
@@ -919,6 +1036,37 @@ export default function ClientSetupPage({
   }
 
   async function goToStep(nextStep) {
+    if (nextStep > step && step === 1 && !looksLikeWebsite(websiteDraftRef.current)) {
+      setLocalError("Vul een geldig webadres in, bijvoorbeeld www.voorbeeld.nl.");
+      return;
+    }
+    if (nextStep > step && step === 1 && activeId && websiteDraftRef.current.trim() !== lastReadWebsiteRef.current) {
+      try {
+        await readWebsite(activeId, websiteDraftRef.current, { force: false });
+      } catch {
+        return;
+      }
+    }
+    if (nextStep > step && nextStep >= 4) {
+      const current = strategyRef.current || strategy;
+      const source = proposalDraft
+        ? {
+            ...(proposalDraft.start_answers || {}),
+            ...(proposalDraft.strategy_fields || {}),
+          }
+        : {
+            ...(current?.start_answers || {}),
+            ...(answersDraftRef.current || {}),
+            ...(current?.strategy_fields || {}),
+          };
+      const message = reviewContinueMessage(
+        incompleteReviewLabels(source, notApplicableMap(current?.strategy_fields)),
+      );
+      if (message) {
+        setLocalError(message);
+        return;
+      }
+    }
     try {
       if (activeId) await flushAutosave();
     } catch {
@@ -1010,25 +1158,78 @@ export default function ClientSetupPage({
     }
   }
 
-  function setAnswer(key, value) {
-    const questionKeys = new Set((strategy?.questions || questions || []).map((item) => item.key));
-    const inAnswers = questionKeys.has(key) || key in (strategy?.start_answers || {});
-    const start_answers = inAnswers
-      ? { ...(strategy?.start_answers || {}), [key]: value }
-      : { ...(strategy?.start_answers || {}) };
-    const strategy_fields = inAnswers
-      ? { ...(strategy?.strategy_fields || {}) }
-      : { ...(strategy?.strategy_fields || {}), [key]: value };
-    answersDraftRef.current = start_answers;
+  function setNotApplicable(keys, checked) {
+    const current = strategyRef.current || strategy;
+    const map = notApplicableMap(current?.strategy_fields);
+    for (const key of keys) {
+      if (checked) map[key] = true;
+      else delete map[key];
+    }
+    const strategy_fields = { ...(current?.strategy_fields || {}), not_applicable: map };
+    const start_answers = {
+      ...(current?.start_answers || {}),
+      ...(answersDraftRef.current || {}),
+    };
     const next = {
-      ...strategy,
+      ...(current || {}),
       start_answers,
       strategy_fields,
-      missing_required: computeMissingRequired(start_answers, strategy?.questions || questions),
+      missing_required: computeMissingRequired(start_answers, current?.questions || questions, map),
+    };
+    answersDraftRef.current = start_answers;
+    strategyRef.current = next;
+    setStrategy(next);
+    markDirtyAndSchedule();
+  }
+
+  function setAnswer(key, value) {
+    const current = strategyRef.current || strategy;
+    const questionKeys = new Set((current?.questions || questions || []).map((item) => item.key));
+    const inAnswers = key !== "contactpersonen" && (questionKeys.has(key) || key in (current?.start_answers || {}));
+    const start_answers = inAnswers
+      ? { ...(current?.start_answers || {}), [key]: value }
+      : { ...(current?.start_answers || {}) };
+    const strategy_fields = inAnswers
+      ? { ...(current?.strategy_fields || {}) }
+      : { ...(current?.strategy_fields || {}), [key]: value };
+    if (key === "contactpersonen") {
+      strategy_fields.contactpersonen = value;
+      strategy_fields.field_provenance = {
+        ...(strategy_fields.field_provenance || {}),
+        contactpersonen: "editor",
+      };
+    }
+    answersDraftRef.current = start_answers;
+    const next = {
+      ...(current || {}),
+      start_answers,
+      strategy_fields,
+      missing_required: computeMissingRequired(
+        start_answers,
+        current?.questions || questions,
+        notApplicableMap(strategy_fields),
+      ),
     };
     strategyRef.current = next;
     setStrategy(next);
     markDirtyAndSchedule();
+  }
+
+  function adoptStrategy(saved) {
+    const next = {
+      ...(saved || {}),
+      start_answers: mergeAnswersPreferLocal(saved?.start_answers || {}, answersDraftRef.current || {}),
+      missing_required: computeMissingRequired(
+        mergeAnswersPreferLocal(saved?.start_answers || {}, answersDraftRef.current || {}),
+        saved?.questions || [],
+        notApplicableMap(saved?.strategy_fields),
+      ),
+    };
+    answersDraftRef.current = next.start_answers;
+    strategyRef.current = next;
+    setStrategy(next);
+    setProposalDraft(saved?.pending_proposal || null);
+    return next;
   }
 
   async function previewPdfImport(file) {
@@ -1050,6 +1251,8 @@ export default function ClientSetupPage({
         body,
         raw: true,
       });
+      const stored = await api(`/api/clients/${activeId}/strategy`);
+      adoptStrategy(stored);
       setImportPreview(preview);
       const haystack = `${preview.excerpt || ""} ${preview.filename || ""}`.toLowerCase().replace(/\s+/g, "");
       const clientName = String(nameDraftRef.current || name || "").trim();
@@ -1081,7 +1284,8 @@ export default function ClientSetupPage({
         },
       });
       setProposalDraft(payload.pending_proposal || null);
-      setStrategy((cur) => ({ ...(cur || {}), ...payload }));
+      const confirmed = await api(`/api/clients/${activeId}/strategy`);
+      adoptStrategy(confirmed);
       setPdfPhase("Gereed.");
       setLocalNotice("De gegevens staan klaar. Controleer en bevestig ze in de laatste stap.");
     } catch (exc) {
@@ -1256,17 +1460,23 @@ export default function ClientSetupPage({
     ]);
     const primary = group.keys[0];
     if (proposalDraft) {
-      setProposalDraft((cur) => {
-        if (!cur) return cur;
-        const start = { ...(cur.start_answers || {}) };
-        const fields = { ...(cur.strategy_fields || {}) };
-        group.keys.forEach((key, index) => {
-          const next = index === 0 ? value : "";
-          if (fieldKeys.has(key)) fields[key] = next;
-          else start[key] = next;
-        });
-        return { ...cur, start_answers: start, strategy_fields: fields };
+      const start = { ...(proposalDraft.start_answers || {}) };
+      const fields = { ...(proposalDraft.strategy_fields || {}) };
+      group.keys.forEach((key, index) => {
+        const nextValue = index === 0 ? value : "";
+        if (fieldKeys.has(key)) fields[key] = nextValue;
+        else start[key] = nextValue;
       });
+      const nextProposal = { ...proposalDraft, start_answers: start, strategy_fields: fields };
+      setProposalDraft(nextProposal);
+      const current = strategyRef.current || strategy;
+      const next = {
+        ...(current || {}),
+        strategy_fields: { ...(current?.strategy_fields || {}), pending_proposal: nextProposal },
+      };
+      strategyRef.current = next;
+      setStrategy(next);
+      markDirtyAndSchedule();
       return;
     }
     const start = { ...(strategy?.start_answers || {}) };
@@ -1453,16 +1663,31 @@ export default function ClientSetupPage({
   }
 
   async function finishSetup() {
+    const finishMessage = reviewContinueMessage(incompleteReviewLabels(reviewSource, notApplicable));
+    if (finishMessage) {
+      setLocalError(finishMessage);
+      setStep(3);
+      return;
+    }
     if (!canFinish) {
       setLocalError("Rond eerst de verplichte onderdelen af voordat je afrondt.");
-      setStep(blocking[0]?.key === "meta" || blocking[0]?.key === "name" ? 1 : blocking[0]?.key === "figma" ? 4 : 2);
+      if (!nameOk || !websiteOk || !metaConnected) setStep(1);
+      else if (!strategy?.strategy_pdf?.available) setStep(2);
+      else if (incompleteReviewLabels(reviewSource, notApplicable).length) setStep(3);
+      else setStep(4);
       return;
     }
     setBusy("finish");
     setLocalError("");
     try {
       await flushAutosave();
-      const strat = strategyRef.current || strategy;
+      if (proposalDraft) {
+        await api(`/api/clients/${activeId}/strategy/proposal/approve`, {
+          method: "POST",
+          body: { proposal: proposalDraft },
+        });
+      }
+      const strat = (await api(`/api/clients/${activeId}/strategy`)) || strategyRef.current || strategy;
       if (strat) {
         const start_answers = {
           ...(strat.start_answers || {}),
@@ -1473,6 +1698,16 @@ export default function ClientSetupPage({
           canva_strategy_url: String(canvaDraftRef.current || canvaUrl || "").trim(),
           setup_finished_at: new Date().toISOString(),
         };
+        const flags = notApplicableMap(fields);
+        const source = { ...start_answers, ...fields };
+        for (const question of strat.questions || []) {
+          if (!question.required_for_complete) continue;
+          if (String(source[question.key] || "").trim()) continue;
+          const group = REVIEW_GROUPS.find((item) => item.keys.includes(question.key));
+          if (!group) continue;
+          if (flags[group.keys[0]] || reviewGroupValue(group, source, false).trim()) flags[question.key] = true;
+        }
+        fields.not_applicable = flags;
         await api(`/api/clients/${activeId}/strategy`, {
           method: "PUT",
           body: {
@@ -1548,7 +1783,16 @@ export default function ClientSetupPage({
               <span className="setup-step-num">{item.id}</span>
               <span className="setup-step-body">
                 <strong>{item.short}</strong>
-                <StatusPill kind={st.kind} label={st.label} />
+                {(item.id === 2 || item.id === 3) && st.kind === "ready" ? (
+                  <span
+                    className="setup-status is-ready setup-status-check"
+                    aria-label={item.id === 2 ? "Geüpload" : "Gecontroleerd"}
+                  >
+                    ✓
+                  </span>
+                ) : (
+                  <StatusPill kind={st.kind} label={st.label} />
+                )}
               </span>
             </button>
           );
@@ -1584,8 +1828,14 @@ export default function ClientSetupPage({
       {step === 1 ? (
         <section className="card stack">
           <h3>1. Klantnaam</h3>
-          <p className="hint">Vul de klantnaam in. De naam wordt bewaard zodra je stopt met typen.</p>
-          <StatusPill kind={nameOk ? "ready" : "todo"} label={nameOk ? "Klaar" : "Nog invullen"} />
+          <p className="hint">
+            Vul de klantnaam en de website in. HAMSTER leest de website en vult de bedrijfsinformatie in.
+            Die velden kun je daarna zelf aanpassen.
+          </p>
+          <StatusPill
+            kind={nameOk && websiteOk ? "ready" : "todo"}
+            label={nameOk && websiteOk ? "Klaar" : "Nog invullen"}
+          />
           <form className="form-grid" onSubmit={createClient}>
             <label>
               Klantnaam <span className="required-mark">verplicht</span>
@@ -1610,12 +1860,72 @@ export default function ClientSetupPage({
                 <span className="hint">Vul een klantnaam in om verder te gaan.</span>
               ) : null}
             </label>
+            <label>
+              Website <span className="required-mark">verplicht</span>
+              <input
+                value={websiteDraft}
+                onChange={(event) => onWebsiteChange(event.target.value)}
+                onBlur={() => {
+                  if (!activeId || !looksLikeWebsite(websiteDraftRef.current)) return;
+                  if (websiteDraftRef.current.trim() === lastReadWebsiteRef.current) return;
+                  readWebsite(activeId, websiteDraftRef.current).catch(() => {});
+                }}
+                disabled={busy === "name" || busy === "website"}
+                required
+                inputMode="url"
+                autoComplete="url"
+                placeholder="www.voorbeeld.nl"
+              />
+              {!websiteValue ? (
+                <span className="hint">Vul het webadres in, bijvoorbeeld www.voorbeeld.nl.</span>
+              ) : null}
+            </label>
+            {activeId ? (
+              <button
+                className="secondary"
+                type="button"
+                disabled={busy === "website" || busy === "name" || !websiteOk}
+                onClick={() => readWebsite(activeId, websiteDraftRef.current, { force: true }).catch(() => {})}
+              >
+                {busy === "website" ? "Website wordt uitgelezen…" : "Website uitlezen"}
+              </button>
+            ) : null}
             {!activeId ? (
-              <button className="primary" type="submit" disabled={busy === "name" || !name.trim()}>
-                {busy === "name" ? "Bezig…" : "Klant aanmaken en verder"}
+              <button
+                className="primary"
+                type="submit"
+                disabled={busy === "name" || busy === "website" || !name.trim() || !websiteOk}
+              >
+                {busy === "name" || busy === "website" ? "Bezig…" : "Klant aanmaken en verder"}
               </button>
             ) : null}
           </form>
+          {activeId && strategy ? (
+            <div className="stack">
+              <p className="hint">
+                Bedrijfsinformatie van de website. Pas een veld aan als het niet klopt; je wijziging blijft staan.
+              </p>
+              {busy === "website" ? <p className="hint">Website wordt uitgelezen…</p> : null}
+              {COMPANY_FIELDS.map((field) => {
+                const value =
+                  field.key === "contactpersonen"
+                    ? String(strategy?.strategy_fields?.contactpersonen || "")
+                    : String(answers[field.key] || "");
+                return (
+                  <label key={field.key}>
+                    {field.label}
+                    <textarea
+                      rows={3}
+                      value={value}
+                      disabled={busy === "website"}
+                      onChange={(event) => setAnswer(field.key, event.target.value)}
+                      onBlur={() => flushAutosave().catch(() => {})}
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          ) : null}
         </section>
       ) : null}
 
@@ -2252,7 +2562,10 @@ export default function ClientSetupPage({
                 </div>
               ) : null}
               {Object.entries(proposalDraft.strategy_fields || {})
-                .filter(([key]) => !["canva_strategy_url", "canva_url"].includes(key))
+                .filter(
+                  ([key]) =>
+                    !["canva_strategy_url", "canva_url", "contentkeuzes", "contentpijlers"].includes(key),
+                )
                 .map(([key, value]) => (
                   <label key={`prop-field-${key}`}>
                     {key}
@@ -2267,6 +2580,35 @@ export default function ClientSetupPage({
                     />
                   </label>
                 ))}
+              {["contentkeuzes", "contentpijlers"].some((key) =>
+                Object.prototype.hasOwnProperty.call(proposalDraft.strategy_fields || {}, key),
+              ) ? (
+                <label>
+                  Contentstrategie en contentpijlers
+                  <span className="hint">
+                    {" "}
+                    · bron:{" "}
+                    {(proposalDraft.field_sources || {}).contentkeuzes ||
+                      (proposalDraft.field_sources || {}).contentpijlers ||
+                      proposalDraft.source_kind ||
+                      "import"}
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={reviewGroupValue(
+                      { keys: ["contentkeuzes", "contentpijlers"] },
+                      proposalDraft.strategy_fields,
+                      !String(proposalDraft.strategy_fields?.contentpijlers || "").trim(),
+                    )}
+                    onChange={(event) =>
+                      setReviewGroup(
+                        { keys: ["contentkeuzes", "contentpijlers"] },
+                        event.target.value,
+                      )
+                    }
+                  />
+                </label>
+              ) : null}
               {!Object.keys(proposalDraft.start_answers || {}).length &&
               !Object.keys(proposalDraft.strategy_fields || {}).length ? (
                 <p className="muted">Geen nieuwe voorstellen (velden waren al gevuld).</p>
@@ -2351,16 +2693,21 @@ export default function ClientSetupPage({
                     ...(answers || {}),
                     ...(strategy?.strategy_fields || {}),
                   };
-              const text = group.keys
-                .map((key) => String(source[key] || "").trim())
-                .filter(Boolean)
-                .join("\n\n");
-              const shown = text || "Niet gevonden in de PDF";
               const editing = editingGroup === group.tab;
+              const text = reviewGroupValue(group, source, editing);
+              const shown = text.trim() ? text : "Niet gevonden in de PDF";
               return (
                 <div key={group.tab} className="review-block">
                   <div className="setup-block-head">
                     <h4>{group.tab}</h4>
+                    <label className="hint">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(notApplicable[group.keys[0]])}
+                        onChange={(event) => setNotApplicable(group.keys, event.target.checked)}
+                      />
+                      Niet van toepassing
+                    </label>
                     <button
                       className="secondary"
                       type="button"
@@ -2457,27 +2804,7 @@ export default function ClientSetupPage({
               {figma?.connection?.file_name ? `: ${figma.connection.file_name}` : ""}.
             </p>
           ) : null}
-          <div className="setup-checklist">
-            {checklist.map((item) => (
-              <article key={item.key} className="setup-check-item">
-                <div className="setup-block-head">
-                  <h4>
-                    {item.label}
-                    {item.required ? <span className="required-mark"> verplicht</span> : null}
-                  </h4>
-                  <StatusPill kind={item.kind} label={item.status} />
-                </div>
-                <p>{item.detail}</p>
-              </article>
-            ))}
-          </div>
-          {!canFinish ? (
-            <p className="banner warn-soft">Nog niet afronden: {blocking.map((item) => item.label).join(", ")}.</p>
-          ) : (
-            <p className="banner pdf-ready">Alles wat verplicht is, staat klaar.</p>
-          )}
           <div className="row-actions setup-nav">
-            <button className="secondary" type="button" onClick={() => goToStep(3)}>Vorige</button>
             <button className="primary" type="button" disabled={!canFinish || busy === "finish"} onClick={finishSetup}>
               {busy === "finish" ? "Bezig…" : "Inrichting afronden"}
             </button>
@@ -2499,7 +2826,7 @@ export default function ClientSetupPage({
             className="primary"
             type="button"
             onClick={() => goToStep(step + 1)}
-            disabled={(step === 1 && !activeId) || busy === "import"}
+            disabled={(step === 1 && (!activeId || !websiteOk)) || busy === "import" || busy === "website"}
           >
             Volgende
           </button>

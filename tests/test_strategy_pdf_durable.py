@@ -210,3 +210,16 @@ def test_legacy_filename_only_signals_reupload_and_preserves_strategy(
         assert after["start_answers"]["bedrijfsomschrijving"] == "Bestaande goedgekeurde tekst"
         assert after["strategy_pdf"]["available"] is True
         assert after["strategy_pdf"]["needs_reupload"] is False
+
+
+def test_not_applicable_strategy_field_counts_as_complete():
+    from maaike.strategy import _build_field_status
+
+    status = _build_field_status(
+        answers={},
+        fields={"not_applicable": {"tone_of_voice": True}},
+        pending_proposal=None,
+    )
+    missing = {item["key"] for item in status["missing_required_items"]}
+    assert "tone_of_voice" not in missing
+    assert "platforms" in missing

@@ -106,8 +106,8 @@ START_QUESTIONS = [
     },
     {
         "key": "frequentie_beperkingen",
-        "label": "Plaatsingsfrequentie en praktische beperkingen",
-        "short_question": "Wat is de gewenste plaatsingsfrequentie, en welke praktische beperkingen zijn er?",
+        "label": "Credit verdeling",
+        "short_question": "Hoe zijn de credits per platform verdeeld?",
         "required_for_complete": False,
     },
 ]
@@ -117,6 +117,7 @@ STRATEGY_META_KEYS = {
     "pending_proposal",
     "answer_provenance",
     "field_provenance",
+    "not_applicable",
     "review_status",
     "last_pdf_meta",
     "strategy_pdf_ref",
@@ -189,6 +190,10 @@ def _build_field_status(
         value = str(answers.get(key) or "").strip()
         proposed = str(proposed_answers.get(key) or "").strip()
         source = str(provenance.get(key) or "").strip() or (_infer_provenance(value) if value else "")
+        not_applicable = dict((fields or {}).get("not_applicable") or {})
+        if not_applicable.get(key):
+            editor_filled.append({"key": key, "label": label, "value": value or "Niet van toepassing"})
+            continue
         if value and source == "editor":
             editor_filled.append({"key": key, "label": label, "value": value})
         elif value and source in {"hamster", "approved"}:
@@ -364,7 +369,12 @@ def save_strategy(
         fields = existing_fields
     notes = source_notes if source_notes is not None else current["source_notes"]
     pending = _pending_user_questions(answers)
-    missing = [item["question"] for item in pending if item.get("required")]
+    not_applicable = fields.get("not_applicable") if isinstance(fields.get("not_applicable"), dict) else {}
+    missing = [
+        item["question"]
+        for item in pending
+        if item.get("required") and not not_applicable.get(item.get("key"))
+    ]
     completed_at = current["completed_at"]
     if clear_complete:
         completed_at = None

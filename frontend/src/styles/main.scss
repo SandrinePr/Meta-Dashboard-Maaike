@@ -2812,6 +2812,12 @@ button.linkish {
   border-color: rgba(46, 125, 70, 0.4);
 }
 
+.setup-status.is-ready.setup-status-check {
+  color: #3dce6e;
+  font-size: 1rem;
+  line-height: 1;
+}
+
 .setup-status.is-todo {
   color: #f6d5a8;
   background: rgba(184, 120, 68, 0.18);

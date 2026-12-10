@@ -352,14 +352,22 @@ def build_post_input_snapshot(conn, client_id: int, post_id: int) -> dict[str, A
     strategy = get_strategy(conn, client_id)
     saved_answers = strategy.get("start_answers") or {}
     saved_fields = strategy.get("strategy_fields") or {}
+    from maaike.strategy_import import _merge_content_text
+
+    saved_fields = {
+        **saved_fields,
+        "contentkeuzes": _merge_content_text(
+            saved_fields.get("contentkeuzes") or "",
+            saved_fields.get("contentpijlers") or "",
+        ),
+    }
     context_labels = (
         ("Bedrijfsomschrijving", "bedrijfsomschrijving", saved_answers),
         ("Doelgroep", "doelgroep", saved_fields),
         ("Doelen", "gewenste_socialresultaten", saved_answers),
-        ("Contentstrategie", "contentkeuzes", saved_fields),
+        ("Contentstrategie en contentpijlers", "contentkeuzes", saved_fields),
         ("Tone of voice", "tone_of_voice", saved_answers),
         ("Platforms", "platforms", saved_answers),
-        ("Contentpijlers", "contentpijlers", saved_fields),
         ("Onderscheidend vermogen", "onderscheidend_vermogen", saved_answers),
     )
     client_context = "\n\n".join(
