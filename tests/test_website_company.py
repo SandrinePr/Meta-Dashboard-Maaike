@@ -47,6 +47,10 @@ def test_html_to_text_keeps_visible_copy() -> None:
 def test_normalize_rejects_local_targets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket, "getaddrinfo", _public_dns)
     assert normalize_website_url("www.example.com/over") == "https://www.example.com/over"
+    assert (
+        normalize_website_url("https://redrockagency.nl/ (bron: https://redrockagency.nl/)")
+        == "https://redrockagency.nl"
+    )
     with pytest.raises(ValueError):
         normalize_website_url("http://127.0.0.1/admin")
     with pytest.raises(ValueError):

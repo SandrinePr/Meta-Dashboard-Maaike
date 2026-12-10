@@ -26,9 +26,21 @@ _HEADERS = {
 }
 
 
+def _website_candidate(raw: str) -> str:
+    """Use the first public address, also when a source note follows it."""
+    text = str(raw or "").strip()
+    explicit = re.search(r"https?://[^\s<>\"')\]]+", text, flags=re.IGNORECASE)
+    if explicit:
+        return explicit.group(0).rstrip(".,;")
+    bare = re.search(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:/[^\s<>\"')\]]*)?", text, flags=re.IGNORECASE)
+    if bare:
+        return bare.group(0).rstrip(".,;")
+    return text
+
+
 def normalize_website_url(raw: str) -> str:
     """Accept a bare domain or an http(s) URL. Reject local and private targets."""
-    text = str(raw or "").strip()
+    text = _website_candidate(raw)
     if not text or any(char.isspace() for char in text):
         raise ValueError("Vul een geldig webadres in, bijvoorbeeld www.voorbeeld.nl.")
     if not re.match(r"^https?://", text, flags=re.IGNORECASE):

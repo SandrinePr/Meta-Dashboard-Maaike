@@ -148,7 +148,7 @@ export default function MetaConnectFlow({
   return (
     <section className={`card stack meta-step${highlightConnect ? " is-highlight" : ""}`}>
       {!compact ? <p className="step-label">Koppelen</p> : null}
-      <h3>Facebook en Instagram koppelen</h3>
+      {compact ? null : <h3>Facebook en Instagram koppelen</h3>}
       <p className={`setup-status ${linking ? "is-review" : "is-todo"}`}>
         {linking ? "Bezig met koppelen" : "Nog koppelen"}
       </p>

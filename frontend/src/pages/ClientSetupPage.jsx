@@ -217,8 +217,16 @@ const COMPANY_FIELDS = [
   { key: "contactpersonen", label: "Contactpersonen" },
 ];
 
-function looksLikeWebsite(value) {
+function websiteCandidate(value) {
   const text = String(value || "").trim();
+  const explicit = text.match(/https?:\/\/[^\s<>"')\]]+/i);
+  if (explicit) return explicit[0].replace(/[.,;]+$/, "");
+  const bare = text.match(/[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:\/[^\s<>"')\]]*)?/i);
+  return bare ? bare[0].replace(/[.,;]+$/, "") : "";
+}
+
+function looksLikeWebsite(value) {
+  const text = websiteCandidate(value);
   if (!text || /\s/.test(text)) return false;
   try {
     const withScheme = /^https?:\/\//i.test(text) ? text : `https://${text}`;
@@ -903,7 +911,7 @@ export default function ClientSetupPage({
   }
 
   async function readWebsite(id, rawWebsite, { force = false, manageBusy = true } = {}) {
-    const website = String(rawWebsite ?? websiteDraftRef.current ?? "").trim();
+    const website = websiteCandidate(rawWebsite ?? websiteDraftRef.current ?? "");
     if (!id) {
       const message = "Maak eerst de klant aan.";
       setLocalError(message);
@@ -914,7 +922,7 @@ export default function ClientSetupPage({
       setLocalError(message);
       throw new Error(message);
     }
-    if (!force && website === lastReadWebsiteRef.current) return null;
+    if (!force && website.replace(/\/$/, "") === websiteCandidate(lastReadWebsiteRef.current).replace(/\/$/, "")) return null;
     if (websiteReadInflightRef.current) return websiteReadInflightRef.current;
     const run = (async () => {
       if (manageBusy) setBusy("website");
@@ -1037,7 +1045,13 @@ export default function ClientSetupPage({
       setLocalError("Vul een geldig webadres in, bijvoorbeeld www.voorbeeld.nl.");
       return;
     }
-    if (nextStep > step && step === 1 && activeId && websiteDraftRef.current.trim() !== lastReadWebsiteRef.current) {
+    if (
+      nextStep > step &&
+      step === 1 &&
+      activeId &&
+      websiteCandidate(websiteDraftRef.current).replace(/\/$/, "") !==
+        websiteCandidate(lastReadWebsiteRef.current).replace(/\/$/, "")
+    ) {
       try {
         await readWebsite(activeId, websiteDraftRef.current, { force: false });
       } catch {
