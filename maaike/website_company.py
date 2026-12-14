@@ -5,8 +5,10 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import threading
+from concurrent.futures import Future
 from html import unescape
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urljoin, urlparse
 
 COMPANY_ANSWER_KEYS = (
@@ -17,9 +19,29 @@ COMPANY_ANSWER_KEYS = (
 )
 COMPANY_FIELD_KEYS = ("contactpersonen",)
 WEBSITE_PROVENANCE = "website"
+WEBSITE_READ_CACHE = "website_read_cache"
 _MAX_BYTES = 1_500_000
 _MAX_PAGES = 3
+_MAX_PROMPT_CHARS = 6_000
+_AI_MAX_TOKENS = 700
+_FATAL_AI_ERRORS = frozenset({"invalid_key", "insufficient_credits"})
+_flight_guard = threading.Lock()
+_flights: dict[tuple[int, str], Future] = {}
 _LINK_HINTS = ("over", "about", "contact", "dienst", "service", "team", "bedrijf", "wie-zijn")
+_NAV_LINES = frozenset(
+    {
+        "home",
+        "menu",
+        "contact",
+        "over",
+        "about",
+        "privacy",
+        "cookies",
+        "login",
+        "inloggen",
+        "winkelwagen",
+    }
+)
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; HAMSTER/1.0; +https://redrockagency.nl)",
     "Accept": "text/html,application/xhtml+xml;q=0.9,text/plain;q=0.8",
@@ -234,14 +256,76 @@ def _grounded(value: str, source: str) -> bool:
     return hits / len(words) >= 0.6
 
 
-def suggest_company_fields(text: str, website: str) -> dict[str, Any]:
-    """Ask Claude for company facts. Drop anything that is not supported by the page text."""
-    from maaike.claude_analysis import claude_connection_status, resolve_claude_api_key
-    from maaike.strategy_import import _claude_message_body
+def website_cache_key(url: str) -> str:
+    """Same site and path, whether or not the address starts with www."""
+    parsed = urlparse(url)
+    return f"{_host_key(parsed.hostname or '')}{(parsed.path or '').rstrip('/')}"
 
+
+def relevant_company_text(text: str) -> str:
+    """Keep substantial sentences. Drop short menu lines before anything is sent to Claude."""
+    lines: list[str] = []
+    seen: set[str] = set()
+    first = ""
+    for raw in (text or "").splitlines():
+        line = " ".join(raw.split())
+        if not line:
+            continue
+        if not first:
+            first = line
+        if len(line) < 40:
+            continue
+        folded = line.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        lines.append(line)
+    if first and first.casefold() not in seen and first.casefold() not in _NAV_LINES and len(first) >= 3:
+        lines.insert(0, first)
+    return "\n".join(lines).strip()[:_MAX_PROMPT_CHARS]
+
+
+def _empty_extraction(*, ai_available: bool, cause: str, ai_error: str = "") -> dict[str, Any]:
+    return {
+        "start_answers": {},
+        "strategy_fields": {},
+        "ai_available": ai_available,
+        "cause": cause,
+        "ai_error": ai_error,
+        "ai_called": False,
+    }
+
+
+def _scrub(text: str) -> str:
+    cleaned = re.sub(r"sk-ant-[A-Za-z0-9_\-]+", "[key]", str(text or ""))
+    return " ".join(cleaned.split())[:240]
+
+
+def _ai_error_kind(status_code: int, body: Any) -> str:
+    err = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else {}
+    kind = str(err.get("type") or "").lower()
+    message = str(err.get("message") or "").lower()
+    if status_code in {401, 403} or "authentication" in kind or "permission" in kind or "api key" in message or "x-api-key" in message:
+        return "invalid_key"
+    if status_code == 402 or "credit" in message or "billing" in kind or "insufficient" in message:
+        return "insufficient_credits"
+    return "request_failed"
+
+
+def suggest_company_fields(text: str, website: str) -> dict[str, Any]:
+    """Ask Claude once for company facts. Drop anything the page text does not support.
+
+    Does not retry. An invalid key or an empty credit balance stops after that single response.
+    """
+    from maaike.claude_analysis import claude_connection_status, resolve_claude_api_key
+    from maaike.strategy_import import _active_claude_model
+
+    excerpt = relevant_company_text(text)
+    if len(excerpt) < 40:
+        return _empty_extraction(ai_available=True, cause="website")
     status = claude_connection_status()
     if not status.get("configured"):
-        return {"start_answers": {}, "strategy_fields": {}, "ai_available": False}
+        return _empty_extraction(ai_available=False, cause="ai_config")
     resolved = resolve_claude_api_key()
     import json
     import os
@@ -256,7 +340,7 @@ def suggest_company_fields(text: str, website: str) -> dict[str, Any]:
         "geografische_regio = werkgebied alleen als dat op de site staat; "
         "producten_diensten = het aanbod; contactpersonen = namen of functies alleen als die op de site staan. "
         "Gebruik alleen feiten uit de tekst. Verzin niets. Zet een lege string als het onderwerp ontbreekt.\n\n"
-        f"WEBSITE: {website}\n\n{text[:20000]}"
+        f"WEBSITE: {website}\n\n{excerpt}"
     )
     base = os.getenv("CLAUDE_API_BASE", "").strip() or "https://api.anthropic.com"
     try:
@@ -267,34 +351,72 @@ def suggest_company_fields(text: str, website: str) -> dict[str, Any]:
                 "x-api-key": resolved["key"],
                 "anthropic-version": "2023-06-01",
             },
-            json=_claude_message_body(status, prompt),
+            json={
+                "model": _active_claude_model(status),
+                "max_tokens": _AI_MAX_TOKENS,
+                "messages": [{"role": "user", "content": prompt}],
+            },
             timeout=45,
         )
     except requests.RequestException:
-        return {"start_answers": {}, "strategy_fields": {}, "ai_available": True}
+        return {
+            **_empty_extraction(ai_available=True, cause="ai_request", ai_error="request_failed"),
+            "ai_called": True,
+        }
     if response.status_code >= 400:
-        return {"start_answers": {}, "strategy_fields": {}, "ai_available": True}
-    body = response.json()
+        try:
+            error_body = response.json()
+        except ValueError:
+            error_body = {}
+        return {
+            **_empty_extraction(
+                ai_available=True,
+                cause="ai_request",
+                ai_error=_ai_error_kind(response.status_code, error_body),
+            ),
+            "ai_called": True,
+            "http_status": response.status_code,
+        }
+    try:
+        body = response.json()
+    except ValueError:
+        return {
+            **_empty_extraction(ai_available=True, cause="ai_request", ai_error="request_failed"),
+            "ai_called": True,
+        }
     raw = "".join(part.get("text", "") for part in body.get("content") or [] if isinstance(part, dict))
     start = raw.find("{")
     end = raw.rfind("}")
     if start < 0 or end <= start:
-        return {"start_answers": {}, "strategy_fields": {}, "ai_available": True}
+        return {
+            **_empty_extraction(ai_available=True, cause="ai_request", ai_error="request_failed"),
+            "ai_called": True,
+        }
     try:
         parsed = json.loads(raw[start : end + 1])
     except json.JSONDecodeError:
-        return {"start_answers": {}, "strategy_fields": {}, "ai_available": True}
+        return {
+            **_empty_extraction(ai_available=True, cause="ai_request", ai_error="request_failed"),
+            "ai_called": True,
+        }
     answers: dict[str, str] = {}
     fields: dict[str, str] = {}
     for key in COMPANY_ANSWER_KEYS:
         value = str(parsed.get(key) or "").strip()
-        if value and _grounded(value, text):
+        if value and _grounded(value, excerpt):
             answers[key] = value
     for key in COMPANY_FIELD_KEYS:
         value = str(parsed.get(key) or "").strip()
-        if value and _grounded(value, text):
+        if value and _grounded(value, excerpt):
             fields[key] = value
-    return {"start_answers": answers, "strategy_fields": fields, "ai_available": True}
+    return {
+        "start_answers": answers,
+        "strategy_fields": fields,
+        "ai_available": True,
+        "cause": "ok",
+        "ai_error": "",
+        "ai_called": True,
+    }
 
 
 def _can_replace(current: str, provenance: str) -> bool:
@@ -303,23 +425,124 @@ def _can_replace(current: str, provenance: str) -> bool:
     return provenance == WEBSITE_PROVENANCE
 
 
-def apply_website_company(conn, client_id: int, website: str) -> dict[str, Any]:
-    """Store the website and fill empty company fields. Keep manual edits."""
+def _cache_payload(fields: dict[str, Any]) -> dict[str, Any]:
+    raw = fields.get(WEBSITE_READ_CACHE)
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def _note_for(*, cause: str, ai_error: str, read_note: str, filled: list[str], kept_manual: list[str]) -> str:
+    if cause == "website":
+        detail = read_note or "De website is niet bereikbaar."
+        return f"{detail} De website is wel opgeslagen. Vul de bedrijfsinformatie handmatig in."
+    if cause == "ai_config":
+        return (
+            "De AI-koppeling is niet beschikbaar. "
+            "De website is opgeslagen. Vul de bedrijfsinformatie handmatig in."
+        )
+    if cause == "ai_request" and ai_error == "invalid_key":
+        return (
+            "De AI-aanvraag is geweigerd: de sleutel is ongeldig. "
+            "Er is niet automatisch opnieuw geprobeerd. "
+            "De website is opgeslagen. Vul de bedrijfsinformatie handmatig in."
+        )
+    if cause == "ai_request" and ai_error == "insufficient_credits":
+        return (
+            "De AI-aanvraag is gestopt: onvoldoende credits. "
+            "Er is niet automatisch opnieuw geprobeerd. "
+            "De website is opgeslagen. Vul de bedrijfsinformatie handmatig in."
+        )
+    if cause == "ai_request":
+        return (
+            "De AI-aanvraag is mislukt. De website is opgeslagen. "
+            "Vul de bedrijfsinformatie handmatig in."
+        )
+    if cause == "reused" and kept_manual:
+        return (
+            "Eerder uitgelezen bedrijfsinformatie is hergebruikt. Er is geen nieuwe AI-aanvraag gedaan. "
+            "Handmatig aangepaste velden zijn blijven staan."
+        )
+    if cause == "reused":
+        return "Eerder uitgelezen bedrijfsinformatie is hergebruikt. Er is geen nieuwe AI-aanvraag gedaan."
+    if not filled and not kept_manual:
+        return "De website is opgeslagen. Er is geen bedrijfsinformatie gevonden. Vul de velden handmatig in."
+    if kept_manual:
+        return "Bedrijfsinformatie bijgewerkt vanaf de website. Handmatig aangepaste velden zijn blijven staan."
+    return "Bedrijfsinformatie ingevuld op basis van de website. Je kunt de velden nog aanpassen."
+
+
+def _log_website_read(conn, client_id: int, *, cause: str, website: str, detail: str, is_error: bool) -> None:
+    from maaike.activity_log import record_activity
+
+    host = urlparse(website).hostname or website
+    record_activity(
+        conn,
+        client_id=client_id,
+        activity_type="website_company",
+        status=cause,
+        title="Website uitlezen",
+        details=_scrub(f"oorzaak={cause}; website={host}; {detail}"),
+        source_ref=host,
+        is_error=is_error,
+    )
+
+
+def apply_website_company(conn, client_id: int, website: str, *, refresh: bool = False) -> dict[str, Any]:
+    """Store the website and fill empty company fields. Keep manual edits.
+
+    A successful read for the same website is reused until the user asks to read it again.
+    Claude is called only after the page yielded usable text, and only once per request.
+    """
     from maaike.strategy import get_strategy, save_strategy
     from maaike.strategy_import import strategy_overview
 
     normalized = normalize_website_url(website)
-    extracted: dict[str, Any] = {"start_answers": {}, "strategy_fields": {}, "ai_available": False}
-    read_note = ""
-    try:
-        text = fetch_website_text(normalized)
-        extracted = suggest_company_fields(text, normalized)
-    except ValueError as exc:
-        read_note = str(exc)
-
+    cache_key = website_cache_key(normalized)
     current = get_strategy(conn, client_id)
     answers = dict(current.get("start_answers") or {})
     fields = dict(current.get("strategy_fields") or {})
+    cache = _cache_payload(fields)
+    extracted: dict[str, Any] = _empty_extraction(ai_available=True, cause="ok")
+    read_note = ""
+    cause = "ok"
+    reused = False
+
+    fatal = str(cache.get("ai_error") or "")
+    if (
+        not refresh
+        and cache.get("key") == cache_key
+        and cache.get("outcome") == "ok"
+    ):
+        extracted = {
+            "start_answers": dict(cache.get("start_answers") or {}),
+            "strategy_fields": dict(cache.get("strategy_fields") or {}),
+            "ai_available": True,
+            "cause": "reused",
+            "ai_error": "",
+            "ai_called": False,
+        }
+        cause = "reused"
+        reused = True
+    elif not refresh and cache.get("key") == cache_key and fatal in _FATAL_AI_ERRORS:
+        extracted = _empty_extraction(ai_available=True, cause="ai_request", ai_error=fatal)
+        cause = "ai_request"
+    else:
+        text = ""
+        try:
+            text = fetch_website_text(normalized)
+        except ValueError as exc:
+            read_note = str(exc)
+            cause = "website"
+        if cause != "website":
+            excerpt = relevant_company_text(text)
+            if len(excerpt) < 40:
+                read_note = "Op deze website stond te weinig tekst om uit te lezen."
+                cause = "website"
+            else:
+                extracted = suggest_company_fields(excerpt, normalized)
+                cause = str(extracted.get("cause") or "ok")
+                if cause == "website":
+                    read_note = "Op deze website stond te weinig tekst om uit te lezen."
+
     provenance = dict(fields.get("answer_provenance") or {})
     field_provenance = dict(fields.get("field_provenance") or {})
     answers["website"] = normalized
@@ -349,19 +572,51 @@ def apply_website_company(conn, client_id: int, website: str) -> dict[str, Any]:
             kept_manual.append(key)
     fields["field_provenance"] = field_provenance
 
-    if read_note:
-        note = f"{read_note} De website is wel opgeslagen. Vul de bedrijfsinformatie handmatig in."
-    elif not extracted.get("ai_available", True):
-        note = "De AI-koppeling is niet beschikbaar. Vul de bedrijfsinformatie handmatig in."
-    elif not filled and not kept_manual:
-        note = "De website is opgeslagen. Er is geen bedrijfsinformatie gevonden. Vul de velden handmatig in."
-    elif kept_manual:
-        note = (
-            "Bedrijfsinformatie bijgewerkt vanaf de website. "
-            "Handmatig aangepaste velden zijn blijven staan."
-        )
+    ai_error = str(extracted.get("ai_error") or "")
+    if cause == "ok":
+        fields[WEBSITE_READ_CACHE] = {
+            "key": cache_key,
+            "website": normalized,
+            "outcome": "ok",
+            "ai_error": "",
+            "start_answers": proposed_answers,
+            "strategy_fields": proposed_fields,
+        }
+    elif cause == "ai_request" and ai_error in _FATAL_AI_ERRORS:
+        fields[WEBSITE_READ_CACHE] = {
+            "key": cache_key,
+            "website": normalized,
+            "outcome": "ai_request",
+            "ai_error": ai_error,
+            "start_answers": {},
+            "strategy_fields": {},
+        }
+
+    note = _note_for(
+        cause=cause,
+        ai_error=ai_error,
+        read_note=read_note,
+        filled=filled,
+        kept_manual=kept_manual,
+    )
+    if cause == "ai_config":
+        detail = "CLAUDE_API_KEY of ANTHROPIC_API_KEY ontbreekt. Geen AI-aanvraag gedaan."
+    elif cause == "website":
+        detail = read_note or "website"
+    elif cause == "ai_request":
+        detail = f"fout={ai_error or 'request_failed'}; http={extracted.get('http_status') or '-'}; niet herhaald"
+    elif reused:
+        detail = "eerder resultaat hergebruikt; geen AI-aanvraag"
     else:
-        note = "Bedrijfsinformatie ingevuld op basis van de website. Je kunt de velden nog aanpassen."
+        detail = f"ai_aangeroepen={'ja' if extracted.get('ai_called') else 'nee'}; ingevuld={len(filled)}"
+    _log_website_read(
+        conn,
+        client_id,
+        cause=cause,
+        website=normalized,
+        detail=detail,
+        is_error=cause in {"ai_config", "website", "ai_request"},
+    )
 
     save_strategy(
         conn,
@@ -379,5 +634,40 @@ def apply_website_company(conn, client_id: int, website: str) -> dict[str, Any]:
         "filled": filled,
         "kept_manual": kept_manual,
         "note": note,
+        "cause": cause,
+        "ai_called": bool(extracted.get("ai_called")),
         "strategy": overview,
     }
+
+
+def run_website_company(
+    client_id: int,
+    website: str,
+    refresh: bool,
+    worker: Callable[[str, bool], dict[str, Any]],
+) -> dict[str, Any]:
+    """One in-flight read per client and website. A second click waits for that result."""
+    normalized = normalize_website_url(website)
+    flight_key = (int(client_id), website_cache_key(normalized))
+    with _flight_guard:
+        flight = _flights.get(flight_key)
+        if flight is None:
+            flight = Future()
+            _flights[flight_key] = flight
+            owner = True
+        else:
+            owner = False
+    if not owner:
+        return flight.result(timeout=120)
+    try:
+        result = worker(normalized, refresh)
+    except BaseException as exc:
+        flight.set_exception(exc)
+        raise
+    else:
+        flight.set_result(result)
+        return result
+    finally:
+        with _flight_guard:
+            if _flights.get(flight_key) is flight:
+                _flights.pop(flight_key, None)

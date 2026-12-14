@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import socket
+import threading
+import time
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from maaike.website_company import html_to_text, normalize_website_url, suggest_company_fields
+from maaike.activity_log import list_activity_events
+from maaike.db import connect
+from maaike.website_company import (
+    html_to_text,
+    normalize_website_url,
+    relevant_company_text,
+    run_website_company,
+    suggest_company_fields,
+)
 from maaike_web.app import create_app
 from maaike_web.session import clear_store
 
@@ -162,3 +172,292 @@ def test_website_fill_keeps_manual_company_edits(api: TestClient, monkeypatch: p
     assert again["strategy"]["strategy_fields"]["contactpersonen"] == "Handmatige contactpersoon"
     assert again["strategy"]["start_answers"]["website"] == "https://www.example.com/over"
     assert again["strategy"]["start_answers"]["sectoren"] == "bakkerij"
+    assert "website_read_cache" not in again["strategy"]["strategy_fields"]
+
+
+def _claude_ready(monkeypatch: pytest.MonkeyPatch, post) -> None:
+    monkeypatch.setattr(
+        "maaike.claude_analysis.claude_connection_status",
+        lambda: {"configured": True, "model": "test-model"},
+    )
+    monkeypatch.setattr(
+        "maaike.claude_analysis.resolve_claude_api_key",
+        lambda: {"key": "test-key", "variable": "CLAUDE_API_KEY", "source": "test"},
+    )
+    monkeypatch.setattr("requests.post", post)
+
+
+def _ai_response(payload: str, status_code: int = 200):
+    class Response:
+        def __init__(self) -> None:
+            self.status_code = status_code
+
+        def json(self):
+            if status_code >= 400:
+                return {"error": {"type": "error", "message": payload}}
+            return {"content": [{"text": payload}]}
+
+    return Response()
+
+
+_FACTS = (
+    '{"bedrijfsomschrijving": "Bakkerij Veld bakt zuurdesembrood in Deventer.", '
+    '"sectoren": "bakkerij", '
+    '"geografische_regio": "Overijssel", '
+    '"producten_diensten": "zuurdesembrood", '
+    '"contactpersonen": "Sanne Veld"}'
+)
+
+
+def test_relevant_text_drops_navigation() -> None:
+    text = "\n".join(
+        [
+            "Home",
+            "Menu",
+            "Bakkerij Veld bakt zuurdesembrood in Deventer voor klanten in Overijssel.",
+            "Bakkerij Veld bakt zuurdesembrood in Deventer voor klanten in Overijssel.",
+            "Contactpersoon is Sanne Veld en het werkgebied is Overijssel.",
+        ]
+    )
+    excerpt = relevant_company_text(text)
+    assert "Home" not in excerpt
+    assert "Menu" not in excerpt
+    assert excerpt.count("zuurdesembrood") == 1
+    assert "Sanne Veld" in excerpt
+
+
+def test_prompt_sends_only_relevant_text_and_no_thinking(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict = {}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured["body"] = json
+        captured["prompt"] = json["messages"][0]["content"]
+        return _ai_response(_FACTS)
+
+    _claude_ready(monkeypatch, fake_post)
+    text = "\n".join(
+        [
+            "Home",
+            "Privacy",
+            "Bakkerij Veld bakt zuurdesembrood in Deventer.",
+            "Het werkgebied is Overijssel. Contactpersoon is Sanne Veld.",
+        ]
+    )
+    result = suggest_company_fields(text, "https://www.example.com")
+    assert result["ai_called"] is True
+    assert result["start_answers"]["geografische_regio"] == "Overijssel"
+    assert "Home" not in captured["prompt"]
+    assert "Privacy" not in captured["prompt"]
+    assert "zuurdesembrood" in captured["prompt"]
+    assert captured["body"]["max_tokens"] == 700
+    assert "thinking" not in captured["body"]
+
+
+def test_missing_ai_config_is_logged_and_does_not_call_claude(
+    api: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("maaike.website_company.fetch_website_text", lambda url: PAGE)
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("Claude should not be called")
+
+    monkeypatch.setattr("requests.post", boom)
+    monkeypatch.setattr(
+        "maaike.claude_analysis.claude_connection_status",
+        lambda: {"configured": False, "model": "test", "missing_setting": "CLAUDE_API_KEY"},
+    )
+    created = api.post("/api/clients", json={"name": "Zonder sleutel"}).json()
+    response = api.post(
+        f"/api/clients/{created['id']}/strategy/website-company",
+        json={"website": "www.example.com"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["cause"] == "ai_config"
+    assert body["ai_called"] is False
+    assert "De AI-koppeling is niet beschikbaar." in body["note"]
+    assert body["strategy"]["start_answers"]["website"] == "https://www.example.com"
+    conn = connect(tmp_path / "maaike.db")
+    try:
+        events = list_activity_events(conn, client_id=created["id"], activity_type="website_company")
+    finally:
+        conn.close()
+    assert events["events"][0]["status"] == "ai_config"
+    assert events["events"][0]["is_error"] is True
+    assert "CLAUDE_API_KEY" in events["events"][0]["details"]
+    assert "sk-" not in events["events"][0]["details"]
+
+
+def test_website_failure_does_not_call_claude(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fetch(_url: str) -> str:
+        raise ValueError("De website is niet bereikbaar.")
+
+    monkeypatch.setattr("maaike.website_company.fetch_website_text", fetch)
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("Claude should not be called")
+
+    monkeypatch.setattr("requests.post", boom)
+    created = api.post("/api/clients", json={"name": "Site stuk"}).json()
+    response = api.post(
+        f"/api/clients/{created['id']}/strategy/website-company",
+        json={"website": "www.example.com"},
+    )
+    body = response.json()
+    assert body["cause"] == "website"
+    assert body["ai_called"] is False
+    assert "niet bereikbaar" in body["note"]
+    assert "opgeslagen" in body["note"]
+
+
+def test_short_page_does_not_call_claude(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("maaike.website_company.fetch_website_text", lambda url: "Home\nMenu\nContact")
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("Claude should not be called")
+
+    monkeypatch.setattr("requests.post", boom)
+    created = api.post("/api/clients", json={"name": "Korte site"}).json()
+    response = api.post(
+        f"/api/clients/{created['id']}/strategy/website-company",
+        json={"website": "www.example.com"},
+    )
+    body = response.json()
+    assert body["cause"] == "website"
+    assert "te weinig tekst" in body["note"]
+
+
+def test_same_website_reuses_result_until_refresh(
+    api: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"n": 0}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls["n"] += 1
+        return _ai_response(_FACTS)
+
+    monkeypatch.setattr("maaike.website_company.fetch_website_text", lambda url: PAGE)
+    _claude_ready(monkeypatch, fake_post)
+    created = api.post("/api/clients", json={"name": "Hergebruik"}).json()
+    client_id = created["id"]
+    first = api.post(
+        f"/api/clients/{client_id}/strategy/website-company",
+        json={"website": "www.example.com"},
+    )
+    assert first.status_code == 200
+    assert first.json()["ai_called"] is True
+    current = first.json()["strategy"]
+    edited = "Handmatig aangepaste omschrijving van de bakkerij."
+    saved = api.put(
+        f"/api/clients/{client_id}/strategy",
+        json={
+            "account_info": current["account_info"],
+            "start_answers": {**current["start_answers"], "bedrijfsomschrijving": edited},
+            "strategy_fields": current["strategy_fields"],
+            "source_notes": current["source_notes"],
+            "mark_complete": False,
+        },
+    )
+    assert saved.status_code == 200
+
+    second = api.post(
+        f"/api/clients/{client_id}/strategy/website-company",
+        json={"website": "https://example.com"},
+    )
+    assert second.status_code == 200
+    again = second.json()
+    assert calls["n"] == 1
+    assert again["cause"] == "reused"
+    assert again["ai_called"] is False
+    assert "hergebruikt" in again["note"]
+    assert again["strategy"]["start_answers"]["bedrijfsomschrijving"] == edited
+    assert "bedrijfsomschrijving" in again["kept_manual"]
+    assert again["strategy"]["strategy_fields"]["contactpersonen"] == "Sanne Veld"
+
+    third = api.post(
+        f"/api/clients/{client_id}/strategy/website-company",
+        json={"website": "https://www.example.com", "refresh": True},
+    )
+    assert third.status_code == 200
+    assert calls["n"] == 2
+    assert third.json()["ai_called"] is True
+    assert third.json()["strategy"]["start_answers"]["bedrijfsomschrijving"] == edited
+
+    conn = connect(tmp_path / "maaike.db")
+    try:
+        events = list_activity_events(conn, client_id=client_id, activity_type="website_company")
+    finally:
+        conn.close()
+    statuses = {event["status"] for event in events["events"]}
+    assert "ok" in statuses
+    assert "reused" in statuses
+
+
+def test_invalid_key_and_empty_credits_are_not_retried(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"n": 0}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _ai_response("invalid x-api-key", status_code=401)
+        return _ai_response("credit balance is too low", status_code=400)
+
+    monkeypatch.setattr("maaike.website_company.fetch_website_text", lambda url: PAGE)
+    _claude_ready(monkeypatch, fake_post)
+    created = api.post("/api/clients", json={"name": "Geen credits"}).json()
+    client_id = created["id"]
+    blocked = api.post(
+        f"/api/clients/{client_id}/strategy/website-company",
+        json={"website": "www.example.com"},
+    )
+    assert blocked.json()["cause"] == "ai_request"
+    assert "ongeldig" in blocked.json()["note"]
+    skipped = api.post(
+        f"/api/clients/{client_id}/strategy/website-company",
+        json={"website": "https://www.example.com"},
+    )
+    assert calls["n"] == 1
+    assert skipped.json()["ai_called"] is False
+    assert "niet automatisch" in skipped.json()["note"]
+
+    other = api.post("/api/clients", json={"name": "Credits op"}).json()
+    credits = api.post(
+        f"/api/clients/{other['id']}/strategy/website-company",
+        json={"website": "www.example.com"},
+    )
+    assert credits.json()["cause"] == "ai_request"
+    assert "onvoldoende credits" in credits.json()["note"]
+    again = api.post(
+        f"/api/clients/{other['id']}/strategy/website-company",
+        json={"website": "www.example.com"},
+    )
+    assert calls["n"] == 2
+    assert again.json()["ai_called"] is False
+
+
+def test_overlapping_requests_share_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(socket, "getaddrinfo", _public_dns)
+    started = threading.Event()
+    calls = {"n": 0}
+
+    def worker(normalized: str, refresh: bool) -> dict:
+        calls["n"] += 1
+        started.set()
+        time.sleep(0.4)
+        return {"website": normalized, "refresh": refresh, "note": "een keer"}
+
+    holder: dict = {}
+
+    def first() -> None:
+        holder["result"] = run_website_company(4, "www.example.com", True, worker)
+
+    thread = threading.Thread(target=first)
+    thread.start()
+    assert started.wait(2)
+    joined = run_website_company(4, "https://example.com", True, worker)
+    thread.join(3)
+    assert calls["n"] == 1
+    assert joined["note"] == "een keer"
+    assert holder["result"]["website"] == joined["website"]

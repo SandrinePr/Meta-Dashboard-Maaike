@@ -2565,15 +2565,21 @@ def create_app() -> FastAPI:
     @app.post("/api/clients/{client_id}/strategy/website-company")
     def read_website_company(client_id: int, body: dict) -> dict:
         """Read the client's website and fill company fields without locking manual edits."""
-        from maaike.website_company import apply_website_company
+        from maaike.website_company import apply_website_company, run_website_company
 
-        try:
+        refresh = bool((body or {}).get("refresh"))
+        website = str((body or {}).get("website") or "")
+
+        def worker(normalized: str, refresh_flag: bool) -> dict:
             with transaction() as conn:
                 _require_client(conn, client_id)
-                result = apply_website_company(conn, client_id, str((body or {}).get("website") or ""))
+                result = apply_website_company(conn, client_id, normalized, refresh=refresh_flag)
                 if isinstance(result.get("strategy"), dict):
                     result["strategy"]["persist"] = _safe_persist_push(conn)
                 return result
+
+        try:
+            return run_website_company(client_id, website, refresh, worker)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

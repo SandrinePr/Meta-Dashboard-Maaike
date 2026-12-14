@@ -931,7 +931,7 @@ export default function ClientSetupPage({
         if (id === activeId) await flushAutosave().catch(() => {});
         const payload = await api(`/api/clients/${id}/strategy/website-company`, {
           method: "POST",
-          body: { website },
+          body: { website, refresh: Boolean(force) },
         });
         const next = payload.strategy || {};
         const savedWebsite = String(next.start_answers?.website || website).trim();

@@ -1543,8 +1543,10 @@ def strategy_overview(conn, client_id: int) -> dict[str, Any]:
         for item in section["items"]:
             if not str(item["value"] or "").strip():
                 missing.append(f"{section['title']}: {item['label']}")
+    visible_fields = {key: value for key, value in fields.items() if key != "website_read_cache"}
     return {
         **data,
+        "strategy_fields": visible_fields,
         "overview_sections": sections,
         "missing_overview": missing,
         "canva_url": data.get("canva_url") or fields.get("canva_strategy_url") or "",

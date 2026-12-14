@@ -123,6 +123,7 @@ STRATEGY_META_KEYS = {
     "strategy_pdf_ref",
     "canva_strategy_url",
     "canva_url",
+    "website_read_cache",
 }
 
 
@@ -362,7 +363,7 @@ def save_strategy(
     if strategy_fields is not None:
         fields = dict(strategy_fields)
         # Preserve server-managed PDF reference if the caller sent an older strategy_fields snapshot.
-        for meta_key in ("last_pdf_meta", "strategy_pdf_ref"):
+        for meta_key in ("last_pdf_meta", "strategy_pdf_ref", "website_read_cache"):
             if meta_key not in fields and meta_key in existing_fields:
                 fields[meta_key] = existing_fields[meta_key]
     else:
