@@ -363,7 +363,13 @@ def save_strategy(
     if strategy_fields is not None:
         fields = dict(strategy_fields)
         # Preserve server-managed PDF reference if the caller sent an older strategy_fields snapshot.
-        for meta_key in ("last_pdf_meta", "strategy_pdf_ref", "website_read_cache"):
+        for meta_key in (
+            "last_pdf_meta",
+            "strategy_pdf_ref",
+            "website_read_cache",
+            "answer_provenance",
+            "field_provenance",
+        ):
             if meta_key not in fields and meta_key in existing_fields:
                 fields[meta_key] = existing_fields[meta_key]
     else:
@@ -398,6 +404,14 @@ def save_strategy(
         completed_at = _now()
         fields["review_status"] = "definitief"
 
+    from maaike.website_company import forget_previous_website_company
+
+    forget_previous_website_company(
+        answers,
+        fields,
+        previous_answers=dict(current.get("start_answers") or {}),
+        previous_fields=existing_fields,
+    )
     provenance = dict(fields.get("answer_provenance") or {})
     previous_answers = dict(current.get("start_answers") or {})
     for key, value in answers.items():

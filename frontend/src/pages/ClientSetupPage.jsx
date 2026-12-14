@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, apiUrl } from "../api.js";
+import { setupStepAfterClick } from "../setupNavigation.js";
 import MetaConnectFlow from "../components/MetaConnectFlow.jsx";
 import { metaForDisplay } from "../metaLoginDisplay.js";
 import { dashboardClientsUrl, notifyMetaOauthResult } from "../oauthBridge.js";
@@ -260,7 +261,9 @@ function readStoredDraft(clientId) {
   if (!clientId) return null;
   try {
     const raw = localStorage.getItem(draftStorageKey(clientId));
-    return raw ? JSON.parse(raw) : null;
+    const draft = raw ? JSON.parse(raw) : null;
+    if (draft?.clientId != null && String(draft.clientId) !== String(clientId)) return null;
+    return draft;
   } catch {
     return null;
   }
@@ -271,7 +274,7 @@ function writeStoredDraft(clientId, draft) {
   try {
     localStorage.setItem(
       draftStorageKey(clientId),
-      JSON.stringify({ ...draft, dirty: true, updatedAt: Date.now() }),
+      JSON.stringify({ ...draft, clientId, dirty: true, updatedAt: Date.now() }),
     );
   } catch {
     // private mode / quota
@@ -320,6 +323,7 @@ export default function ClientSetupPage({
   onFinished,
   onFetchPosts,
   onOpenPrompts,
+  startOnAccounts = false,
 }) {
   // Existing clients open on inrichting (prompts/doelen/links/concurrenten), not the name step.
   const oauthReturn =
@@ -327,7 +331,9 @@ export default function ClientSetupPage({
     (new URLSearchParams(window.location.search).get("meta") === "choose" ||
       Boolean(new URLSearchParams(window.location.search).get("meta_error")) ||
       new URLSearchParams(window.location.search).get("step") === "2");
-  const [step, setStep] = useState(oauthReturn || isNew || !client ? 1 : 2);
+  const [step, setStep] = useState(
+    startOnAccounts || oauthReturn || isNew || !client ? 1 : 2,
+  );
   const [strategyFocus, setStrategyFocus] = useState("doelgroep:0");
   const [name, setName] = useState(client?.name || "");
   const [clientId, setClientId] = useState(client?.id || null);
@@ -382,6 +388,8 @@ export default function ClientSetupPage({
   const lastSyncedRef = useRef(null);
   const strategyRef = useRef(null);
   const dirtyRef = useRef(false);
+  const viewGenerationRef = useRef(0);
+  const boundClientRef = useRef(client?.id || null);
 
   // oauthClientId is only for OAuth return; never reuse the sidebar selection for a new client.
   const activeId = clientId || client?.id || (isNew ? null : oauthClientId) || null;
@@ -452,13 +460,18 @@ export default function ClientSetupPage({
         setComparison(null);
         return null;
       }
+      const ticket = viewGenerationRef.current;
       const [strat, fig, cmp] = await Promise.all([
         api(`/api/clients/${id}/strategy`),
         api(`/api/clients/${id}/figma-planning`),
         api(`/api/clients/${id}/comparison`),
       ]);
+      if (ticket !== viewGenerationRef.current || String(boundClientRef.current) !== String(id)) {
+        return null;
+      }
       const stored = preserveDraft ? readStoredDraft(id) : null;
-      const memoryAnswers = preserveDraft ? answersDraftRef.current : {};
+      const memoryAnswers =
+        preserveDraft && String(boundClientRef.current) === String(id) ? answersDraftRef.current : {};
       const draftAnswers = stored?.start_answers || {};
       const mergedAnswers = preserveDraft
         ? mergeAnswersPreferLocal(
@@ -538,9 +551,13 @@ export default function ClientSetupPage({
   }, [client?.id, client?.name, clientId]);
 
   useEffect(() => {
+    viewGenerationRef.current += 1;
+    boundClientRef.current = activeId;
+    answersDraftRef.current = {};
     setImportPreview(null);
     setImportNote("");
     setSaveStatus("idle");
+    setBusy("");
     dirtyRef.current = false;
     lastReadWebsiteRef.current = "";
     if (autosaveTimerRef.current) {
@@ -755,7 +772,18 @@ export default function ClientSetupPage({
       autosaveTimerRef.current = null;
     }
     const run = async () => {
+      const clientAtStart = activeId;
+      const ticket = viewGenerationRef.current;
       const draft = currentDraftPayload();
+      const stratSnapshot = strategyRef.current || strategy || {
+        account_info: {},
+        strategy_fields: {},
+        source_notes: [],
+        questions: [],
+      };
+      const stillHere = () =>
+        viewGenerationRef.current === ticket &&
+        String(boundClientRef.current) === String(clientAtStart);
       const previous = lastSyncedRef.current;
       const needsName =
         draft.name && (!previous || draft.name !== String(previous.name || "").trim());
@@ -778,70 +806,70 @@ export default function ClientSetupPage({
           figmaResolved.url !== prevFigma.url);
 
       if (!needsName && !needsStrategy && !needsFigma) {
-        dirtyRef.current = false;
-        if (previous) setSaveStatus("saved");
+        if (stillHere()) {
+          dirtyRef.current = false;
+          if (previous) setSaveStatus("saved");
+        }
         return true;
       }
 
-      setSaveStatus("saving");
-      setLocalError("");
+      if (stillHere()) {
+        setSaveStatus("saving");
+        setLocalError("");
+      }
       try {
         let lastPersist = null;
         if (needsName) {
-          const renamed = await api(`/api/clients/${activeId}`, {
+          const renamed = await api(`/api/clients/${clientAtStart}`, {
             method: "PATCH",
             body: { name: draft.name },
           });
           lastPersist = renamed?.persist || lastPersist;
-          await loadClients();
+          if (stillHere()) await loadClients();
         }
 
         if (needsStrategy) {
-          const latest = await api(`/api/clients/${activeId}/strategy`);
+          const latest = await api(`/api/clients/${clientAtStart}/strategy`);
           const keptPrompt = String((latest.start_answers || {}).feedback_post_instruction || "");
           const startAnswers = { ...draft.start_answers, feedback_post_instruction: keptPrompt };
-          const strat = strategyRef.current || strategy || {
-            account_info: {},
-            strategy_fields: {},
-            source_notes: [],
-            questions: [],
-          };
           const fields = {
-            ...(strat.strategy_fields || {}),
+            ...(stratSnapshot.strategy_fields || {}),
             canva_strategy_url: draft.canvaUrl,
           };
-          const payload = await api(`/api/clients/${activeId}/strategy`, {
+          const payload = await api(`/api/clients/${clientAtStart}/strategy`, {
             method: "PUT",
             body: {
-              account_info: strat.account_info || {},
+              account_info: stratSnapshot.account_info || {},
               start_answers: startAnswers,
               strategy_fields: fields,
-              source_notes: strat.source_notes || [],
+              source_notes: stratSnapshot.source_notes || [],
               mark_complete: false,
             },
           });
           lastPersist = payload?.persist || lastPersist;
-          const nextAnswers = payload.start_answers || draft.start_answers;
-          answersDraftRef.current = nextAnswers;
-          const nextStrategy = {
-            ...payload,
-            start_answers: nextAnswers,
-            missing_required: computeMissingRequired(
-              nextAnswers,
-              payload.questions || [],
-              notApplicableMap(payload.strategy_fields),
-            ),
-          };
-          strategyRef.current = nextStrategy;
-          setStrategy(nextStrategy);
-          canvaDraftRef.current = String(
-            payload.strategy_fields?.canva_strategy_url || draft.canvaUrl || "",
-          ).trim();
-          setCanvaUrl(canvaDraftRef.current);
+          if (stillHere()) {
+            const nextAnswers = payload.start_answers || draft.start_answers;
+            answersDraftRef.current = nextAnswers;
+            const nextStrategy = {
+              ...payload,
+              start_answers: nextAnswers,
+              missing_required: computeMissingRequired(
+                nextAnswers,
+                payload.questions || [],
+                notApplicableMap(payload.strategy_fields),
+              ),
+            };
+            strategyRef.current = nextStrategy;
+            setStrategy(nextStrategy);
+            canvaDraftRef.current = String(
+              payload.strategy_fields?.canva_strategy_url || draft.canvaUrl || "",
+            ).trim();
+            setCanvaUrl(canvaDraftRef.current);
+          }
         }
 
         if (needsFigma) {
-          const figmaSaved = await api(`/api/clients/${activeId}/figma-planning/connection`, {
+          const figmaSaved = await api(`/api/clients/${clientAtStart}/figma-planning/connection`, {
             method: "PUT",
             body: {
               file_key: figmaResolved.key,
@@ -850,15 +878,37 @@ export default function ClientSetupPage({
             },
           });
           lastPersist = figmaSaved?.persist || lastPersist;
-          figmaKeyDraftRef.current = figmaResolved.key;
-          figmaUrlDraftRef.current = figmaResolved.url;
-          setFigmaKey(figmaResolved.key);
-          setFigmaUrl(figmaResolved.url);
-          const fig = await api(`/api/clients/${activeId}/figma-planning`);
-          setFigma(fig);
+          if (stillHere()) {
+            figmaKeyDraftRef.current = figmaResolved.key;
+            figmaUrlDraftRef.current = figmaResolved.url;
+            setFigmaKey(figmaResolved.key);
+            setFigmaUrl(figmaResolved.url);
+            const fig = await api(`/api/clients/${clientAtStart}/figma-planning`);
+            if (stillHere()) setFigma(fig);
+          }
         }
 
         if (lastPersist && lastPersist.durable !== true) {
+          if (stillHere()) {
+            lastSyncedRef.current = {
+              name: draft.name,
+              start_answers: draft.start_answers,
+              notApplicable,
+              reviewFields,
+              proposalFields,
+              canvaUrl: draft.canvaUrl,
+              figmaUrl: figmaResolved.url || draft.figmaUrl,
+              figmaKey: figmaResolved.key || draft.figmaKey,
+            };
+            dirtyRef.current = false;
+            writeStoredDraft(clientAtStart, draft);
+            setSaveStatus("saved");
+            setLocalError("");
+          }
+          return true;
+        }
+
+        if (stillHere()) {
           lastSyncedRef.current = {
             name: draft.name,
             start_answers: draft.start_answers,
@@ -870,30 +920,17 @@ export default function ClientSetupPage({
             figmaKey: figmaResolved.key || draft.figmaKey,
           };
           dirtyRef.current = false;
+          clearStoredDraft(clientAtStart);
           setSaveStatus("saved");
-          setLocalError("");
-          return true;
         }
-
-        lastSyncedRef.current = {
-          name: draft.name,
-          start_answers: draft.start_answers,
-          notApplicable,
-          reviewFields,
-          proposalFields,
-          canvaUrl: draft.canvaUrl,
-          figmaUrl: figmaResolved.url || draft.figmaUrl,
-          figmaKey: figmaResolved.key || draft.figmaKey,
-        };
-        dirtyRef.current = false;
-        clearStoredDraft(activeId);
-        setSaveStatus("saved");
         return true;
       } catch (exc) {
-        dirtyRef.current = true;
-        persistClientDraft(activeId);
-        setSaveStatus("error");
-        setLocalError(dutchSaveError(exc));
+        writeStoredDraft(clientAtStart, draft);
+        if (stillHere()) {
+          dirtyRef.current = true;
+          setSaveStatus("error");
+          setLocalError(dutchSaveError(exc));
+        }
         throw exc;
       }
     };
@@ -924,46 +961,51 @@ export default function ClientSetupPage({
     }
     if (!force && website.replace(/\/$/, "") === websiteCandidate(lastReadWebsiteRef.current).replace(/\/$/, "")) return null;
     if (websiteReadInflightRef.current) return websiteReadInflightRef.current;
+    const ticket = viewGenerationRef.current;
+    const seenWebsite = String(
+      strategyRef.current?.start_answers?.website || lastReadWebsiteRef.current || "",
+    );
+    const stillThisClient = () =>
+      ticket === viewGenerationRef.current && String(boundClientRef.current) === String(id);
     const run = (async () => {
-      if (manageBusy) setBusy("website");
-      setLocalError("");
+      if (manageBusy && stillThisClient()) setBusy("website");
+      if (stillThisClient()) setLocalError("");
       try {
-        if (id === activeId) await flushAutosave().catch(() => {});
+        if (id === activeId && stillThisClient()) await flushAutosave().catch(() => {});
         const payload = await api(`/api/clients/${id}/strategy/website-company`, {
           method: "POST",
-          body: { website, refresh: Boolean(force) },
+          body: { website, refresh: Boolean(force), seen_website: seenWebsite },
         });
+        if (!stillThisClient() || payload?.ignored || payload?.cause === "stale") return payload;
         const next = payload.strategy || {};
         const savedWebsite = String(next.start_answers?.website || website).trim();
         lastReadWebsiteRef.current = savedWebsite;
         websiteDraftRef.current = savedWebsite;
         setWebsiteDraft(savedWebsite);
-        if (id === activeId) {
-          answersDraftRef.current = next.start_answers || {};
-          strategyRef.current = next;
-          setStrategy(next);
-          lastSyncedRef.current = {
-            ...(lastSyncedRef.current || {}),
-            name: String(nameDraftRef.current || "").trim(),
-            start_answers: next.start_answers || {},
-            notApplicable: notApplicableMap(next.strategy_fields),
-            reviewFields: reviewFieldSnapshot(next.strategy_fields),
-            proposalFields: proposalSnapshot(next.strategy_fields),
-            canvaUrl: String(next.strategy_fields?.canva_strategy_url || canvaDraftRef.current || "").trim(),
-            figmaUrl: figmaUrlDraftRef.current || "",
-            figmaKey: figmaKeyDraftRef.current || "",
-          };
-          dirtyRef.current = false;
-          setSaveStatus("saved");
-        }
+        answersDraftRef.current = next.start_answers || {};
+        strategyRef.current = next;
+        setStrategy(next);
+        lastSyncedRef.current = {
+          ...(lastSyncedRef.current || {}),
+          name: String(nameDraftRef.current || "").trim(),
+          start_answers: next.start_answers || {},
+          notApplicable: notApplicableMap(next.strategy_fields),
+          reviewFields: reviewFieldSnapshot(next.strategy_fields),
+          proposalFields: proposalSnapshot(next.strategy_fields),
+          canvaUrl: String(next.strategy_fields?.canva_strategy_url || canvaDraftRef.current || "").trim(),
+          figmaUrl: figmaUrlDraftRef.current || "",
+          figmaKey: figmaKeyDraftRef.current || "",
+        };
+        dirtyRef.current = false;
+        setSaveStatus("saved");
         if (payload.note) setLocalNotice(payload.note);
         return payload;
       } catch (exc) {
         const message = exc.message || dutchSaveError(exc);
-        setLocalError(message);
+        if (stillThisClient()) setLocalError(message);
         throw exc instanceof Error ? exc : new Error(message);
       } finally {
-        if (manageBusy) setBusy("");
+        if (manageBusy && stillThisClient()) setBusy("");
       }
     })();
     websiteReadInflightRef.current = run;
@@ -1000,70 +1042,77 @@ export default function ClientSetupPage({
       try {
         const read = await readWebsite(created.id, website, { force: true, manageBusy: false });
         readNote = read?.note ? ` ${read.note}` : "";
-      } catch {
-        // readWebsite already shows the error. The client still exists and fields stay editable.
+      } catch (exc) {
+        const message = exc.message || dutchSaveError(exc);
+        setLocalError(message);
+        onError(message);
       }
       setClientId(created.id);
       nameDraftRef.current = created.name;
       setName(created.name);
       await loadClients();
-      chooseClient(created.id);
+      chooseClient(created.id, { stayOnAccounts: true });
       setStep(1);
-      setSaveStatus("saved");
       const notice = created.already_exists
         ? `“${created.name}” stond er al. Je gaat verder met die klant.${readNote}`
         : `“${created.name}” is aangemaakt.${readNote}`;
       setLocalNotice(notice);
       onNotice(notice);
     } catch (exc) {
-      const existing = await loadClients().catch(() => []);
-      const trimmed = String(nameDraftRef.current || name || "").trim();
-      const match = (existing || []).find(
-        (item) => String(item.name || "").trim().toLowerCase() === trimmed.toLowerCase(),
-      );
-      if (match) {
-        setClientId(match.id);
-        chooseClient(match.id);
-        setStep(1);
-        setSaveStatus("saved");
-        const notice = `“${match.name}” is aangemaakt. Je gaat verder met die klant.`;
-        setLocalNotice(notice);
-        onNotice(notice);
-        setLocalError("");
-        onError("");
-        return;
-      }
-      setLocalError("De klant kon niet worden aangemaakt. Probeer het nog eens.");
-      onError("De klant kon niet worden aangemaakt. Probeer het nog eens.");
+      const message = dutchSaveError(exc);
+      setSaveStatus("error");
+      setLocalError(message);
+      onError(message);
     } finally {
       setBusy("");
     }
   }
 
   async function goToStep(nextStep) {
-    if (nextStep > step && step === 1 && !looksLikeWebsite(websiteDraftRef.current)) {
-      setLocalError("Vul een geldig webadres in, bijvoorbeeld www.voorbeeld.nl.");
+    if (nextStep < step) {
+      const back = setupStepAfterClick({
+        current: step,
+        requested: nextStep,
+        nameOk: true,
+        websiteOk: true,
+        saveSucceeded: true,
+      });
+      setLocalError("");
+      setStep(back.step);
+      if (activeId && dirtyRef.current) flushAutosave().catch(() => {});
       return;
     }
-    if (
-      nextStep > step &&
-      step === 1 &&
-      activeId &&
-      websiteCandidate(websiteDraftRef.current).replace(/\/$/, "") !==
-        websiteCandidate(lastReadWebsiteRef.current).replace(/\/$/, "")
-    ) {
+    const ticket = viewGenerationRef.current;
+    let saveSucceeded = true;
+    if (activeId) {
       try {
-        await readWebsite(activeId, websiteDraftRef.current, { force: false });
+        saveSucceeded = Boolean(await flushAutosave());
       } catch {
-        return;
+        saveSucceeded = false;
       }
     }
-    try {
-      if (activeId) await flushAutosave();
-    } catch {
-      // De fout blijft zichtbaar. De lokale wijziging is al geprobeerd.
+    if (ticket !== viewGenerationRef.current) return;
+    const decision = setupStepAfterClick({
+      current: step,
+      requested: nextStep,
+      nameOk,
+      websiteOk,
+      saveSucceeded,
+    });
+    if (decision.error) setLocalError(decision.error);
+    else if (decision.step !== step) setLocalError("");
+    if (decision.step === step) return;
+    const website = websiteCandidate(websiteDraftRef.current);
+    const previous = websiteCandidate(lastReadWebsiteRef.current);
+    setStep(decision.step);
+    if (
+      step === 1 &&
+      activeId &&
+      website &&
+      website.replace(/\/$/, "") !== previous.replace(/\/$/, "")
+    ) {
+      readWebsite(activeId, websiteDraftRef.current, { force: false }).catch(() => {});
     }
-    setStep(nextStep);
   }
 
   function openStrategy(focusId) {
@@ -2810,7 +2859,7 @@ export default function ClientSetupPage({
             className="primary"
             type="button"
             onClick={() => goToStep(step + 1)}
-            disabled={(step === 1 && (!activeId || !websiteOk)) || busy === "import" || busy === "website"}
+            disabled={(step === 1 && (!nameOk || !websiteOk)) || busy === "import" || busy === "website"}
           >
             Volgende
           </button>

@@ -280,6 +280,7 @@ export default function App() {
   const [focusPostId, setFocusPostId] = useState(null);
   const [postDrill, setPostDrill] = useState(null);
   const [setupIsNew, setSetupIsNew] = useState(false);
+  const [setupStartOnAccounts, setSetupStartOnAccounts] = useState(false);
   const [totals, setTotals] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const [lastSyncMessage, setLastSyncMessage] = useState("");
@@ -486,6 +487,7 @@ export default function App() {
     setTotalsError("");
     setPageChannelStatus(null);
     setMenuOpen(false);
+    setSetupStartOnAccounts(false);
   }
 
   function openPage(next, postId = null) {
@@ -737,9 +739,11 @@ export default function App() {
               client={setupIsNew ? null : selected}
               isNew={setupIsNew}
               oauthClientId={setupIsNew ? null : clientId}
-              chooseClient={(id) => {
+              startOnAccounts={setupStartOnAccounts}
+              chooseClient={(id, options) => {
                 chooseClient(id);
                 setSetupIsNew(false);
+                if (options?.stayOnAccounts) setSetupStartOnAccounts(true);
               }}
               loadClients={loadClients}
               metaChoice={metaChoice}

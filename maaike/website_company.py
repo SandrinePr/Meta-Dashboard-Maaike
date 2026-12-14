@@ -425,6 +425,53 @@ def _can_replace(current: str, provenance: str) -> bool:
     return provenance == WEBSITE_PROVENANCE
 
 
+def _website_key(value: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        return website_cache_key(normalize_website_url(text))
+    except ValueError:
+        return ""
+
+
+def forget_previous_website_company(
+    answers: dict[str, Any],
+    fields: dict[str, Any],
+    *,
+    previous_answers: dict[str, Any] | None = None,
+    previous_fields: dict[str, Any] | None = None,
+) -> None:
+    """Drop company text that still belongs to a website this client no longer uses.
+
+    A value the user changed in the same save is kept. Unchanged website-sourced
+    text is removed so it cannot be shown as the new site's company information.
+    """
+    current_key = _website_key(str(answers.get("website") or ""))
+    cache = fields.get(WEBSITE_READ_CACHE)
+    previous_key = str(cache.get("key") or "") if isinstance(cache, dict) else ""
+    if not current_key or not previous_key or previous_key == current_key:
+        return
+    previous_answers = previous_answers or {}
+    previous_fields = previous_fields or {}
+    provenance = dict(fields.get("answer_provenance") or {})
+    field_provenance = dict(fields.get("field_provenance") or {})
+    for key in COMPANY_ANSWER_KEYS:
+        incoming = str(answers.get(key) or "").strip()
+        previous = str(previous_answers.get(key) or "").strip()
+        if provenance.get(key) == WEBSITE_PROVENANCE and incoming == previous:
+            answers[key] = ""
+            provenance.pop(key, None)
+    for key in COMPANY_FIELD_KEYS:
+        incoming = str(fields.get(key) or "").strip()
+        previous = str(previous_fields.get(key) or "").strip()
+        if field_provenance.get(key) == WEBSITE_PROVENANCE and incoming == previous:
+            fields[key] = ""
+            field_provenance.pop(key, None)
+    fields["answer_provenance"] = provenance
+    fields["field_provenance"] = field_provenance
+
+
 def _cache_payload(fields: dict[str, Any]) -> dict[str, Any]:
     raw = fields.get(WEBSITE_READ_CACHE)
     return dict(raw) if isinstance(raw, dict) else {}
@@ -486,7 +533,14 @@ def _log_website_read(conn, client_id: int, *, cause: str, website: str, detail:
     )
 
 
-def apply_website_company(conn, client_id: int, website: str, *, refresh: bool = False) -> dict[str, Any]:
+def apply_website_company(
+    conn,
+    client_id: int,
+    website: str,
+    *,
+    refresh: bool = False,
+    seen_website: str | None = None,
+) -> dict[str, Any]:
     """Store the website and fill empty company fields. Keep manual edits.
 
     A successful read for the same website is reused until the user asks to read it again.
@@ -500,6 +554,20 @@ def apply_website_company(conn, client_id: int, website: str, *, refresh: bool =
     current = get_strategy(conn, client_id)
     answers = dict(current.get("start_answers") or {})
     fields = dict(current.get("strategy_fields") or {})
+    stored_key = _website_key(str(answers.get("website") or ""))
+    seen_key = _website_key(seen_website) if seen_website is not None else ""
+    if stored_key and seen_key and stored_key != seen_key and stored_key != cache_key:
+        overview = strategy_overview(conn, client_id)
+        return {
+            "website": str(answers.get("website") or ""),
+            "filled": [],
+            "kept_manual": [],
+            "note": "",
+            "cause": "stale",
+            "ai_called": False,
+            "ignored": True,
+            "strategy": overview,
+        }
     cache = _cache_payload(fields)
     extracted: dict[str, Any] = _empty_extraction(ai_available=True, cause="ok")
     read_note = ""

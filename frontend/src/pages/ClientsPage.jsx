@@ -40,6 +40,11 @@ export default function ClientsPage({
     setBusyId(target.id);
     try {
       const payload = await api(`/api/clients/${target.id}`, { method: "DELETE" });
+      try {
+        window.localStorage.removeItem(`maaike.setup.draft.v1:${target.id}`);
+      } catch {
+        // private mode
+      }
       setConfirmClient(null);
       const remaining = await loadClients();
       onNotice(payload.message || `Klant “${target.name}” is verwijderd.`);

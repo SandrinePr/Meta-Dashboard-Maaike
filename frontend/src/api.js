@@ -1,3 +1,5 @@
+import { apiFailureMessage } from "./apiErrors.js";
+
 // Production (import.meta.env.PROD): same-origin unless VITE_API_URL is a real URL.
 // Local: .env may set https://127.0.0.1:8000 / :8001. Render build uses VITE_API_URL=.
 const configured = String(import.meta.env.VITE_API_URL ?? "").trim();
@@ -44,11 +46,10 @@ export async function api(path, { method = "GET", body, raw = false } = {}) {
     }
   }
   if (!response.ok) {
-    const detail =
-      payload && typeof payload.detail === "string"
-        ? payload.detail
-        : "De aanvraag is mislukt. Controleer je internetverbinding en probeer het opnieuw.";
-    throw new Error(detail);
+    const detail = payload && typeof payload.detail === "string" ? payload.detail : "";
+    const error = new Error(apiFailureMessage(response.status, detail));
+    error.status = response.status;
+    throw error;
   }
   return payload;
 }

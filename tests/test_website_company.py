@@ -461,3 +461,128 @@ def test_overlapping_requests_share_one_read(monkeypatch: pytest.MonkeyPatch) ->
     assert calls["n"] == 1
     assert joined["note"] == "een keer"
     assert holder["result"]["website"] == joined["website"]
+
+
+def _fill_example(api: TestClient, monkeypatch: pytest.MonkeyPatch, name: str) -> dict:
+    monkeypatch.setattr("maaike.website_company.fetch_website_text", lambda url: PAGE)
+
+    def suggest(text, website):
+        return {
+            "start_answers": {
+                "bedrijfsomschrijving": "Bakkerij Veld bakt zuurdesembrood in Deventer.",
+                "sectoren": "bakkerij",
+                "geografische_regio": "Overijssel",
+                "producten_diensten": "zuurdesembrood",
+            },
+            "strategy_fields": {"contactpersonen": "Sanne Veld"},
+            "ai_available": True,
+            "cause": "ok",
+            "ai_called": False,
+        }
+
+    monkeypatch.setattr("maaike.website_company.suggest_company_fields", suggest)
+    created = api.post("/api/clients", json={"name": name}).json()
+    filled = api.post(
+        f"/api/clients/{created['id']}/strategy/website-company",
+        json={"website": "https://www.example.com"},
+    )
+    assert filled.status_code == 200
+    return created
+
+
+def test_other_website_drops_previous_company_text(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    created = _fill_example(api, monkeypatch, "BBQube test")
+    client_id = created["id"]
+    current = api.get(f"/api/clients/{client_id}/strategy").json()
+    manual = "Tekst die de gebruiker zelf heeft geschreven voor deze klant."
+    saved = api.put(
+        f"/api/clients/{client_id}/strategy",
+        json={
+            "account_info": current["account_info"],
+            "start_answers": {
+                **current["start_answers"],
+                "website": "https://bistrot.example",
+                "bedrijfsomschrijving": manual,
+            },
+            "strategy_fields": current["strategy_fields"],
+            "source_notes": current["source_notes"],
+        },
+    )
+    assert saved.status_code == 200
+    answers = saved.json()["start_answers"]
+    assert answers["website"] == "https://bistrot.example"
+    assert answers["bedrijfsomschrijving"] == manual
+    assert "bakkerij" not in str(answers.get("sectoren") or "").lower()
+    assert "Overijssel" not in str(answers.get("geografische_regio") or "")
+    assert "zuurdesembrood" not in str(answers.get("producten_diensten") or "").lower()
+
+
+def test_stale_website_read_does_not_overwrite_a_newer_site(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = _fill_example(api, monkeypatch, "Laat antwoord")
+    client_id = created["id"]
+    current = api.get(f"/api/clients/{client_id}/strategy").json()
+    api.put(
+        f"/api/clients/{client_id}/strategy",
+        json={
+            "account_info": current["account_info"],
+            "start_answers": {**current["start_answers"], "website": "https://bistrot.example"},
+            "strategy_fields": current["strategy_fields"],
+            "source_notes": current["source_notes"],
+        },
+    )
+    late = api.post(
+        f"/api/clients/{client_id}/strategy/website-company",
+        json={"website": "https://www.example.com", "seen_website": "https://www.example.com"},
+    )
+    assert late.status_code == 200
+    body = late.json()
+    assert body["ignored"] is True
+    assert body["ai_called"] is False
+    kept = api.get(f"/api/clients/{client_id}/strategy").json()
+    assert kept["start_answers"]["website"] == "https://bistrot.example"
+    assert "Bakkerij" not in str(kept["start_answers"].get("bedrijfsomschrijving") or "")
+
+
+def test_fast_switch_and_delete_keep_each_client(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _fill_example(api, monkeypatch, "Klant A")
+    second = api.post("/api/clients", json={"name": "Klant B"}).json()
+    own = api.put(
+        f"/api/clients/{second['id']}/strategy",
+        json={
+            "start_answers": {
+                "website": "https://klant-b.example",
+                "bedrijfsomschrijving": "Alleen de tekst van klant B.",
+            },
+            "strategy_fields": {},
+            "source_notes": [],
+        },
+    )
+    assert own.status_code == 200
+    again = api.get(f"/api/clients/{first['id']}/strategy").json()
+    other = api.get(f"/api/clients/{second['id']}/strategy").json()
+    assert "Bakkerij" in again["start_answers"]["bedrijfsomschrijving"]
+    assert "Bakkerij" not in other["start_answers"]["bedrijfsomschrijving"]
+    assert other["start_answers"]["bedrijfsomschrijving"] == "Alleen de tekst van klant B."
+
+    failed = api.put(
+        f"/api/clients/{second['id']}/strategy",
+        json={
+            "start_answers": other["start_answers"],
+            "strategy_fields": {},
+            "source_notes": [],
+            "mark_complete": True,
+        },
+    )
+    assert failed.status_code == 400
+    after_fail = api.get(f"/api/clients/{second['id']}/strategy").json()
+    assert after_fail["start_answers"]["bedrijfsomschrijving"] == "Alleen de tekst van klant B."
+
+    removed = api.delete(f"/api/clients/{second['id']}")
+    assert removed.status_code == 200
+    surviving = api.get(f"/api/clients/{first['id']}/strategy")
+    assert surviving.status_code == 200
+    assert "Bakkerij" in surviving.json()["start_answers"]["bedrijfsomschrijving"]
+    missing = api.get(f"/api/clients/{second['id']}/strategy")
+    assert missing.status_code == 404

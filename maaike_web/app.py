@@ -2567,13 +2567,21 @@ def create_app() -> FastAPI:
         """Read the client's website and fill company fields without locking manual edits."""
         from maaike.website_company import apply_website_company, run_website_company
 
-        refresh = bool((body or {}).get("refresh"))
-        website = str((body or {}).get("website") or "")
+        payload = body or {}
+        refresh = bool(payload.get("refresh"))
+        website = str(payload.get("website") or "")
+        seen_website = payload.get("seen_website") if "seen_website" in payload else None
 
         def worker(normalized: str, refresh_flag: bool) -> dict:
             with transaction() as conn:
                 _require_client(conn, client_id)
-                result = apply_website_company(conn, client_id, normalized, refresh=refresh_flag)
+                result = apply_website_company(
+                    conn,
+                    client_id,
+                    normalized,
+                    refresh=refresh_flag,
+                    seen_website=None if seen_website is None else str(seen_website),
+                )
                 if isinstance(result.get("strategy"), dict):
                     result["strategy"]["persist"] = _safe_persist_push(conn)
                 return result
