@@ -305,6 +305,15 @@ def test_custom_time_executes_on_the_following_wake(monkeypatch):
     assert view["next_run"] != view["planner_next"]
 
 
+def test_boot_catchup_waits_until_after_office_hours() -> None:
+    from maaike.competitor_scheduler import boot_catchup_should_run
+
+    during = datetime.fromisoformat("2026-12-14T14:20:00+01:00")
+    after = datetime.fromisoformat("2026-12-14T18:05:00+01:00")
+    assert boot_catchup_should_run(during) is False
+    assert boot_catchup_should_run(after) is True
+
+
 def test_dashboard_plan_uses_saved_sunday_time(monkeypatch):
     monkeypatch.setenv("ENABLE_SCHEDULER", "0")
     conn = _db()

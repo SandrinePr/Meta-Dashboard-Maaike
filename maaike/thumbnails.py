@@ -23,6 +23,8 @@ from urllib.parse import urlparse
 import requests
 from PIL import Image
 
+Image.MAX_IMAGE_PIXELS = 8_000_000
+
 from maaike.config import project_root
 from maaike.feed import parse_media_urls
 from maaike.repository import load_page_secret
@@ -34,6 +36,9 @@ JPEG_QUALITY = 82
 FAIL_COOLDOWN_SECONDS = 600
 _DOWNLOAD_TIMEOUT = 25
 _MAX_SLIDES = 8
+# A cover is resized to MAX_SIDE. Anything larger is a video or an oversized file
+# and must not be read into RAM on the 512 MB instance.
+MAX_IMAGE_BYTES = 1_500_000
 
 SEED_REL = Path("maaike") / "seed" / "hamster_thumbs.tar.gz"
 
@@ -165,7 +170,12 @@ def save_compressed_jpeg(content: bytes, target: Path) -> bool:
         return False
 
 
+def _image_magic(content: bytes) -> bool:
+    return content.startswith((b"\xff\xd8", b"\x89PNG", b"GIF8", b"RIFF"))
+
+
 def download_image_bytes(url: str, *, session: requests.Session | None = None) -> bytes | None:
+    """Download one cover. Stops before reading a video or any body over the cap."""
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -177,18 +187,40 @@ def download_image_bytes(url: str, *, session: requests.Session | None = None) -
     }
     client = session or _http_session()
     try:
-        response = client.get(url, timeout=_DOWNLOAD_TIMEOUT, headers=headers)
+        response = client.get(url, timeout=_DOWNLOAD_TIMEOUT, headers=headers, stream=True)
     except requests.RequestException:
         return None
-    if response.status_code != 200 or not response.content:
-        return None
-    content_type = (response.headers.get("Content-Type") or "").lower()
-    if "image" not in content_type and not url.lower().split("?", 1)[0].endswith(
-        (".jpg", ".jpeg", ".png", ".webp")
-    ):
-        if len(response.content) < 200:
+    try:
+        if response.status_code != 200:
             return None
-    return response.content
+        content_type = (response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type.startswith("video/") or "mpegurl" in content_type:
+            return None
+        declared = response.headers.get("Content-Length")
+        try:
+            if declared is not None and int(declared) > MAX_IMAGE_BYTES:
+                return None
+        except ValueError:
+            pass
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in response.iter_content(64 * 1024):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > MAX_IMAGE_BYTES:
+                return None
+            chunks.append(chunk)
+        content = b"".join(chunks)
+        if not content:
+            return None
+        if "image/" in content_type or _image_magic(content):
+            return content
+        if url.lower().split("?", 1)[0].endswith((".jpg", ".jpeg", ".png", ".webp", ".gif")):
+            return content
+        return None
+    finally:
+        response.close()
 
 
 def _candidate_urls_from_post(row: Any) -> list[str]:

@@ -50,6 +50,11 @@ def is_off_hours(now: datetime | None = None) -> bool:
     return now.hour < WORK_START_HOUR or now.hour >= WORK_END_HOUR
 
 
+def boot_catchup_should_run(now: datetime | None = None) -> bool:
+    """A process restart may sync Meta only outside office hours."""
+    return is_off_hours(now)
+
+
 def schedule_status() -> dict[str, Any]:
     now = amsterdam_now()
     off = is_off_hours(now)
@@ -401,6 +406,8 @@ def start_competitor_scheduler() -> None:
             from maaike.db import transaction
             from maaike.sync_schedule import run_due_sync
 
+            logger.info("Scheduled sync started.")
+
             def fetch_client(client_id: int) -> dict:
                 from maaike.post_fetch import fetch_client_posts
 
@@ -446,9 +453,24 @@ def start_competitor_scheduler() -> None:
         logger.info(
             "Competitor scheduler started (hourly at :12 Europe/Amsterdam, off-hours only)."
         )
-        # Catch-up once if we boot during off-hours
+
+        def _boot_catchup() -> None:
+            # A free-tier restart must not immediately download Meta media.
+            # That download is what pushed the instance over 512 MB.
+            if not boot_catchup_should_run():
+                logger.info(
+                    "Boot sync skipped during work hours (08:00-18:00 Europe/Amsterdam)."
+                )
+                _set_tick(
+                    action="boot_skipped_work_hours",
+                    detail="Geen Meta-sync bij het opstarten tijdens werktijd.",
+                )
+                return
+            logger.info("Boot sync started outside work hours.")
+            _planned_sync()
+
         threading.Thread(
-            target=_planned_sync,
+            target=_boot_catchup,
             name="sync-catchup",
             daemon=True,
         ).start()

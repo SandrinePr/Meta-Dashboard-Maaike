@@ -70,6 +70,64 @@ def test_feed_card_cover_is_same_origin_when_client_set() -> None:
     assert card["media"][0]["url"].startswith("/api/clients/1/posts/9/media-file/")
 
 
+class _Body:
+    def __init__(self, payload: bytes, headers: dict[str, str]) -> None:
+        self.status_code = 200
+        self.headers = headers
+        self.payload = payload
+        self.pulled = 0
+
+    def iter_content(self, chunk_size: int = 1024):
+        view = self.payload
+        for start in range(0, len(view), chunk_size):
+            piece = view[start : start + chunk_size]
+            self.pulled += len(piece)
+            yield piece
+
+    def close(self) -> None:
+        return None
+
+
+class _Session:
+    def __init__(self, response: _Body) -> None:
+        self.response = response
+
+    def get(self, *args, **kwargs):
+        return self.response
+
+
+def test_video_download_does_not_read_the_body() -> None:
+    from maaike.thumbnails import download_image_bytes
+
+    body = _Body(b"\x00" * 200_000, {"Content-Type": "video/mp4", "Content-Length": "80000000"})
+    got = download_image_bytes("https://cdn.example/reel.mp4", session=_Session(body))
+    assert got is None
+    assert body.pulled == 0
+
+
+def test_oversized_image_is_dropped_while_streaming() -> None:
+    from maaike.thumbnails import MAX_IMAGE_BYTES, download_image_bytes
+
+    body = _Body(b"\xff\xd8" + (b"\x00" * (MAX_IMAGE_BYTES + 50_000)), {"Content-Type": "image/jpeg"})
+    got = download_image_bytes("https://cdn.example/huge.jpg", session=_Session(body))
+    assert got is None
+    assert body.pulled <= MAX_IMAGE_BYTES + 64 * 1024
+
+
+def test_small_jpeg_is_kept() -> None:
+    from PIL import Image
+    import io
+
+    from maaike.thumbnails import download_image_bytes
+
+    raw = io.BytesIO()
+    Image.new("RGB", (8, 8), color=(10, 20, 30)).save(raw, format="JPEG")
+    payload = raw.getvalue()
+    body = _Body(payload, {"Content-Type": "image/jpeg", "Content-Length": str(len(payload))})
+    got = download_image_bytes("https://cdn.example/cover", session=_Session(body))
+    assert got == payload
+
+
 def test_save_compressed_jpeg_and_cache_key(tmp_path: Path) -> None:
     from PIL import Image
 
