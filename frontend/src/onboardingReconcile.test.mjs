@@ -29,6 +29,30 @@ describe("reconcilePdfStatus", () => {
     assert.equal(state.kind, "failed");
     assert.equal(state.message, "Geen tekst");
   });
+
+  it("does not treat an older saved PDF as the result of a new upload", () => {
+    const state = reconcilePdfStatus(
+      {
+        strategy_fields: {
+          pdf_import_job: { status: "ready", sha256: "old", preview: { excerpt: "oud" } },
+        },
+      },
+      { sha256: "new" },
+    );
+    assert.equal(state.kind, "other");
+  });
+
+  it("accepts a ready job only when it is the file that was just sent", () => {
+    const state = reconcilePdfStatus(
+      {
+        strategy_fields: {
+          pdf_import_job: { status: "ready", sha256: "abc", preview: { excerpt: "nieuw" } },
+        },
+      },
+      { sha256: "abc" },
+    );
+    assert.equal(state.kind, "ready");
+  });
 });
 
 describe("reconcileConfirmStatus", () => {

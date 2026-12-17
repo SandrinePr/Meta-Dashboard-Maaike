@@ -392,6 +392,7 @@ export default function ClientSetupPage({
   const viewGenerationRef = useRef(0);
   const boundClientRef = useRef(client?.id || null);
   const pdfLockRef = useRef(false);
+  const pdfWatchRef = useRef(0);
   const suspendAutosaveRef = useRef(false);
   const saveEpochRef = useRef(0);
   const metaSeqRef = useRef(0);
@@ -1325,13 +1326,28 @@ export default function ClientSetupPage({
     return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
 
-  async function pollPdfStrategy(clientId) {
+  async function fileSha256(file) {
+    const bytes = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return [...new Uint8Array(digest)].map((part) => part.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function pollPdfStrategy(clientId, sha256 = "") {
     const started = Date.now();
     let latest = null;
     let state = { kind: "absent" };
+    let sawServer = false;
     while (Date.now() - started < 90000) {
-      latest = await api(`/api/clients/${clientId}/strategy`);
-      state = reconcilePdfStatus(latest);
+      try {
+        latest = await api(`/api/clients/${clientId}/strategy`);
+        sawServer = true;
+      } catch (exc) {
+        // A restart or a dropped status call is not yet the result of this upload.
+        if (exc?.uncertain === false && exc?.status && exc.status < 500) throw exc;
+        await sleep(1500);
+        continue;
+      }
+      state = reconcilePdfStatus(latest, { sha256 });
       if (state.kind === "processing") {
         await sleep(1500);
         continue;
@@ -1340,9 +1356,9 @@ export default function ClientSetupPage({
         await sleep(400);
         continue;
       }
-      return { latest, state };
+      return { latest, state, unreachable: false };
     }
-    return { latest, state };
+    return { latest, state, unreachable: !sawServer };
   }
 
   async function stagePdfPreview(clientId, preview) {
@@ -1372,9 +1388,36 @@ export default function ClientSetupPage({
     const proposal = next?.pending_proposal || saved?.pending_proposal || null;
     if (proposal) setProposalDraft(proposal);
     setPdfPhase("Gereed.");
-    setStep(3);
-    setLocalNotice(notice || "De gegevens staan klaar. Controleer en bevestig ze in de laatste stap.");
+    setLocalError("");
     setSaveStatus("saved");
+    if (proposal) {
+      setStep(3);
+      setLocalNotice(notice || "De gegevens staan klaar. Controleer en bevestig ze in de laatste stap.");
+      return;
+    }
+    setLocalNotice(notice || "De PDF is opgeslagen.");
+  }
+
+  function applySettledPdf(polled) {
+    if (polled?.state?.kind !== "ready" || !polled.latest) return false;
+    showPdfConcept(polled.latest);
+    return true;
+  }
+
+  function watchDroppedPdf(clientId, sha256, watchId) {
+    pollPdfStrategy(clientId, sha256)
+      .then((polled) => {
+        if (watchId !== pdfWatchRef.current) return;
+        if (polled.state.kind === "ready") {
+          applySettledPdf(polled);
+          return;
+        }
+        if (polled.state.kind === "failed") {
+          setLocalError(polled.state.message);
+          setPdfPhase("");
+        }
+      })
+      .catch(() => {});
   }
 
   async function previewPdfImport(file) {
@@ -1382,12 +1425,15 @@ export default function ClientSetupPage({
     pdfLockRef.current = true;
     suspendAutosaveRef.current = true;
     saveEpochRef.current += 1;
+    const watchId = ++pdfWatchRef.current;
     setBusy("import");
     setPdfPhase("PDF uploaden.");
     setLocalError("");
     setImportNote("");
     setCanvaImportHint("");
+    let digest = "";
     try {
+      digest = await fileSha256(file);
       const body = new FormData();
       body.append("file", file);
       setPdfPhase("Document uitlezen.");
@@ -1402,45 +1448,35 @@ export default function ClientSetupPage({
           raw: true,
         });
       } catch (exc) {
-        const polled = await pollPdfStrategy(activeId);
-        if (polled.state.kind === "ready") {
-          preview = polled.state.preview || { proposed: polled.state.proposal };
-          if (polled.state.proposal && !preview.proposed) preview = { ...preview, proposed: null };
-          showPdfConcept(polled.latest);
+        if (!exc?.uncertain) throw exc;
+        const polled = await pollPdfStrategy(activeId, digest);
+        if (applySettledPdf(polled)) return;
+        if (polled.state.kind === "failed") {
+          setLocalError(polled.state.message);
+          setPdfPhase("");
           return;
         }
-        if (polled.state.kind === "processing") {
+        if (polled.unreachable) watchDroppedPdf(activeId, digest, watchId);
+        setLocalError(dutchSaveError(exc));
+        setPdfPhase("");
+        return;
+      }
+      if (preview?.status === "processing") {
+        setPdfPhase("Gegevens analyseren.");
+        const polled = await pollPdfStrategy(activeId, digest);
+        if (polled.state.kind === "failed") throw new Error(polled.state.message);
+        if (!applySettledPdf(polled)) {
+          if (polled.unreachable) watchDroppedPdf(activeId, digest, watchId);
           const error = new Error(
             "De PDF wordt nog verwerkt. Status ophalen start geen tweede verwerking.",
           );
           error.retrySafe = "status";
           throw error;
         }
-        if (polled.state.kind === "failed") {
-          throw new Error(polled.state.message);
-        }
-        throw exc;
-      }
-      if (preview?.status === "processing") {
-        setPdfPhase("Gegevens analyseren.");
-        const polled = await pollPdfStrategy(activeId);
-        if (polled.state.kind !== "ready") {
-          const error = new Error(
-            polled.state.kind === "failed"
-              ? polled.state.message
-              : "De PDF wordt nog verwerkt. Status ophalen start geen tweede verwerking.",
-          );
-          error.retrySafe = polled.state.kind === "failed" ? "upload" : "status";
-          throw error;
-        }
-        preview = polled.state.preview || preview;
-        if (polled.state.proposal) {
-          showPdfConcept(polled.latest);
-          return;
-        }
+        return;
       }
       const stored = await api(`/api/clients/${activeId}/strategy`);
-      const already = reconcilePdfStatus(stored);
+      const already = reconcilePdfStatus(stored, { sha256: digest });
       if (already.kind === "ready" && already.proposal) {
         preview = already.preview || preview;
       } else {
@@ -1476,12 +1512,18 @@ export default function ClientSetupPage({
       const confirmed = staged?.pending_proposal ? staged : await api(`/api/clients/${activeId}/strategy`);
       showPdfConcept(confirmed);
     } catch (exc) {
-      const polled = await pollPdfStrategy(activeId).catch(() => null);
-      if (polled?.state?.kind === "ready") {
-        showPdfConcept(polled.latest);
-        return;
+      if (exc?.uncertain && digest) {
+        const polled = await pollPdfStrategy(activeId, digest).catch(() => null);
+        if (polled && applySettledPdf(polled)) return;
+        if (polled?.state?.kind === "failed") {
+          setLocalError(polled.state.message);
+          setImportPreview(null);
+          setPdfPhase("");
+          return;
+        }
+        if (polled?.unreachable) watchDroppedPdf(activeId, digest, watchId);
       }
-      setLocalError(dutchSaveError(exc));
+      setLocalError(exc?.message || dutchSaveError(exc));
       setImportPreview(null);
       setPdfPhase("");
     } finally {
