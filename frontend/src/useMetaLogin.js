@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
-import { META_ABORTED_LABEL, metaForDisplay } from "./metaLoginDisplay.js";
+import { metaForDisplay } from "./metaLoginDisplay.js";
 
 export { metaForDisplay };
 
@@ -27,6 +27,7 @@ export function useMetaLogin({
   const settledRef = useRef(false);
   const linkingRef = useRef(false);
   const detailAtStartRef = useRef("");
+  const checkSeqRef = useRef(0);
 
   const clearAttemptErrors = useCallback(() => {
     setAttemptError("");
@@ -79,15 +80,44 @@ export function useMetaLogin({
     [markSettled, stopWatching, onClearMetaError, onError],
   );
 
-  const finishAborted = useCallback(() => {
-    markSettled();
-    stopWatching();
-    setBusy("");
-    setLinkPhase("aborted");
-    setAttemptError(META_ABORTED_LABEL);
+  const confirmAccounts = useCallback(async () => {
+    const seq = ++checkSeqRef.current;
+    linkingRef.current = true;
+    setLinkPhase("checking");
+    setBusy("recheck");
+    setAttemptError("");
     onError?.("");
-    onClearMetaError?.();
-  }, [markSettled, stopWatching, onError, onClearMetaError]);
+    let sawPages = false;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (checkSeqRef.current !== seq) return;
+      try {
+        const payload = await refreshMeta?.(clientId);
+        if (payload?.pages) {
+          sawPages = true;
+          break;
+        }
+      } catch (exc) {
+        if (attempt === 7 && checkSeqRef.current === seq) {
+          finishFailure(exc.message || "De koppeling controleren lukte niet.");
+          return;
+        }
+      }
+      if (attempt < 7) {
+        await new Promise((resolve) => window.setTimeout(resolve, 700));
+      }
+    }
+    if (checkSeqRef.current !== seq) return;
+    if (sawPages) {
+      finishSuccess("Inloggen gelukt. Kies hieronder de juiste accounts.");
+      return;
+    }
+    linkingRef.current = false;
+    setBusy("");
+    setLinkPhase("idle");
+    setAttemptError(
+      "De nieuwe accounts zijn nog niet zichtbaar. Gebruik ‘Koppeling controleren’. Er start geen tweede login.",
+    );
+  }, [clientId, refreshMeta, finishSuccess, finishFailure, onError]);
 
   const watchPopup = useCallback(
     (popup) => {
@@ -104,36 +134,27 @@ export function useMetaLogin({
           }
           try {
             await loadClients?.();
-            const payload = await refreshMeta?.();
-            if (payload?.pages?.selectable?.length) {
-              finishSuccess("Inloggen gelukt. Kies hieronder de juiste accounts.");
-              return;
-            }
-            // Only treat status_detail as this attempt's error when it changed since start.
-            // Otherwise an aborted popup would revive the previous attempt's message.
-            const detail = String(payload?.status_detail || "").trim();
-            const prior = String(detailAtStartRef.current || "").trim();
-            if (detail && detail !== prior && linkingRef.current) {
-              finishFailure(detail);
-              return;
-            }
-            if (!settledRef.current) {
-              finishAborted();
-            }
-          } catch (exc) {
-            if (!settledRef.current) {
-              finishFailure(exc.message);
-            }
+          } catch {
+            // Account choice does not depend on the client list.
           }
+          if (settledRef.current) return;
+          const payload = await refreshMeta?.(clientId).catch(() => null);
+          const detail = String(payload?.status_detail || "").trim();
+          const prior = String(detailAtStartRef.current || "").trim();
+          if (!payload?.pages && detail && detail !== prior) {
+            finishFailure(detail);
+            return;
+          }
+          await confirmAccounts();
         }, 400);
       }, 500);
     },
-    [stopWatching, loadClients, refreshMeta, finishSuccess, finishFailure, finishAborted],
+    [stopWatching, loadClients, refreshMeta, clientId, finishFailure, confirmAccounts],
   );
 
   const startLogin = useCallback(
     async ({ forceSameTab = false } = {}) => {
-      if (!clientId) return;
+      if (!clientId || linkingRef.current) return;
       settledRef.current = false;
       linkingRef.current = true;
       setSameTabUrl("");
@@ -194,12 +215,12 @@ export function useMetaLogin({
   const applyOauthReturn = useCallback(
     ({ ok, error } = {}) => {
       if (ok) {
-        finishSuccess("Inloggen gelukt. Kies hieronder de juiste accounts.");
+        confirmAccounts();
         return;
       }
       finishFailure(error || "De koppeling is mislukt. Probeer het opnieuw.");
     },
-    [finishSuccess, finishFailure],
+    [confirmAccounts, finishFailure],
   );
 
   return {

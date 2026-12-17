@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useRef, useState } from "react";
 import { api, apiUrl } from "../api.js";
 import PostsPage from "./PostsPage.jsx";
 
@@ -101,6 +101,35 @@ function formatIsoDateNl(iso) {
   const day = Number(match[3]);
   const monthName = months[Number(match[2]) - 1] || match[2];
   return `${day} ${monthName} ${match[1]}`;
+}
+
+class PostsBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: "" };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error: error?.message || "De posts konden niet worden getoond." };
+  }
+
+  componentDidUpdate(prevProps) {
+    if (prevProps.clientId !== this.props.clientId && this.state.error) {
+      this.setState({ error: "" });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <section className="card stack">
+          <p className="banner error">De posts van deze klant konden niet worden getoond.</p>
+          <p className="hint">{this.state.error}</p>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export default function SocialPostsPage({
@@ -783,6 +812,7 @@ export default function SocialPostsPage({
           </section> : null}
 
           <ClientPlanningLinks clientId={client.id} canEdit={canEdit} onOpenSetup={onOpenConnect} />
+          <PostsBoundary clientId={client.id}>
           <PostsPage
             key={`all-posts-${client.id}-${postDrill?.token || 0}`}
             client={client}
@@ -812,6 +842,7 @@ export default function SocialPostsPage({
             }
             showImportExportButton
           />
+          </PostsBoundary>
         </>
       ) : null}
     </div>

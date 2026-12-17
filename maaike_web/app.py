@@ -2233,8 +2233,17 @@ def create_app() -> FastAPI:
 
     @app.post("/api/clients/{client_id}/strategy/import/pdf-preview")
     async def strategy_pdf_preview(client_id: int, request: Request) -> dict:
+        import time
+
         from maaike.strategy_files import save_strategy_pdf
-        from maaike.strategy_import import preview_strategy_pdf
+        from maaike.strategy_import import (
+            apply_strategy_import,
+            claim_pdf_import_job,
+            complete_pdf_import_job,
+            fail_pdf_import_job,
+            pdf_digest,
+            preview_strategy_pdf,
+        )
 
         form = await request.form()
         upload = form.get("file")
@@ -2242,38 +2251,83 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="Upload een PDF-bestand.")
         raw = await upload.read()
         filename = getattr(upload, "filename", "") or "strategie.pdf"
+        if not raw or not raw.startswith(b"%PDF"):
+            raise HTTPException(status_code=400, detail="Dit bestand is geen PDF. Kies een .pdf-bestand.")
+        if len(raw) > 100_000_000:
+            raise HTTPException(status_code=400, detail="Deze PDF is groter dan 100 MB.")
+        simulate_requested = str(form.get("simulate") or "").strip().lower() in {"1", "true", "yes"}
+        production = os.getenv("APP_ENV", "").strip().lower() == "production"
+        simulate = simulate_requested and not production
+        if os.getenv("MAAIKE_PDF_SIMULATE", "").strip().lower() in {"1", "true", "yes"} and not production:
+            simulate = True
+        digest = pdf_digest(raw)
+        with transaction() as conn:
+            _require_client(conn, client_id)
+            claim = claim_pdf_import_job(conn, client_id, digest, filename)
+        if claim["action"] == "ready":
+            ready = dict(claim["preview"])
+            ready["status"] = "ready"
+            return ready
+        if claim["action"] == "processing":
+            return {"status": "processing", "sha256": digest}
+        token = str(claim.get("token") or "")
+        if simulate:
+            delay_ms = int(os.getenv("MAAIKE_PDF_SIMULATE_DELAY_MS") or "0")
+            if delay_ms > 0:
+                time.sleep(min(delay_ms, 15000) / 1000)
         try:
-            preview = preview_strategy_pdf(raw, filename=filename)
+            preview = preview_strategy_pdf(raw, filename=filename, simulate=simulate)
             with transaction() as conn:
                 _require_client(conn, client_id)
                 stored = save_strategy_pdf(conn, client_id, raw, filename=filename, status="active")
-                from maaike.strategy import get_strategy, save_strategy
+                preview["file_ref"] = stored["file_ref"]
+                preview["filename"] = stored["filename"]
+                preview["byte_size"] = stored["byte_size"]
+                preview["status"] = "ready"
+                owned = complete_pdf_import_job(conn, client_id, digest, token, preview)
+                if owned:
+                    from maaike.strategy import get_strategy, save_strategy
 
-                current = get_strategy(conn, client_id)
-                fields = dict(current.get("strategy_fields") or {})
-                fields["strategy_pdf_ref"] = stored["file_ref"]
-                fields["last_pdf_meta"] = {
-                    "filename": stored["filename"],
-                    "source_kind": "strategy_pdf",
-                    "file_ref": stored["file_ref"],
-                    "byte_size": stored["byte_size"],
-                }
-                save_strategy(
-                    conn,
-                    client_id,
-                    account_info=current.get("account_info"),
-                    start_answers=current.get("start_answers"),
-                    strategy_fields=fields,
-                    source_notes=current.get("source_notes"),
-                    mark_complete=False,
-                )
-                _safe_persist_push(conn)
-            preview["file_ref"] = stored["file_ref"]
-            preview["filename"] = stored["filename"]
-            preview["byte_size"] = stored["byte_size"]
+                    current = get_strategy(conn, client_id)
+                    fields = dict(current.get("strategy_fields") or {})
+                    fields["strategy_pdf_ref"] = stored["file_ref"]
+                    fields["last_pdf_meta"] = {
+                        "filename": stored["filename"],
+                        "source_kind": "strategy_pdf",
+                        "file_ref": stored["file_ref"],
+                        "byte_size": stored["byte_size"],
+                    }
+                    save_strategy(
+                        conn,
+                        client_id,
+                        account_info=current.get("account_info"),
+                        start_answers=current.get("start_answers"),
+                        strategy_fields=fields,
+                        source_notes=current.get("source_notes"),
+                        mark_complete=False,
+                    )
+                    apply_strategy_import(
+                        conn,
+                        client_id,
+                        proposed=preview.get("proposed") or {},
+                        preserve_manual=True,
+                        stage_only=True,
+                        source_kind=preview.get("source_kind") or "strategy_pdf",
+                        filename=preview.get("filename") or filename,
+                        file_ref=stored["file_ref"],
+                    )
+                    _safe_persist_push(conn)
             return preview
+        except HTTPException:
+            raise
         except ValueError as exc:
+            with transaction() as conn:
+                fail_pdf_import_job(conn, client_id, digest, token, str(exc))
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            with transaction() as conn:
+                fail_pdf_import_job(conn, client_id, digest, token, "De PDF kon niet worden verwerkt.")
+            raise HTTPException(status_code=500, detail="De PDF kon niet worden verwerkt.") from exc
 
     @app.post("/api/clients/{client_id}/strategy/pdf")
     async def upload_client_strategy_pdf(client_id: int, request: Request) -> dict:

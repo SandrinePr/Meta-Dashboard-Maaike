@@ -341,7 +341,8 @@ export default function PostsPage({
     if (!overview) return [];
     const q = String(filters.q || "").trim().toLowerCase();
     const matchSet = contentMatchIds ? new Set(contentMatchIds) : null;
-    const rows = overview.posts.filter((post) => {
+    const posts = Array.isArray(overview.posts) ? overview.posts : [];
+    const rows = posts.filter((post) => {
       const cells = post.cells || {};
       if (matchSet && !matchSet.has(post.id) && !matchSet.has(post.post_id)) return false;
       if (q) {
@@ -810,10 +811,10 @@ export default function PostsPage({
           ) : (
             <>
               <strong>Nog geen posts voor {client.name}</strong>
-              {data?.access?.reconnect_required ? (
+              {overview?.access?.reconnect_required ? (
                 <>
                   <p style={{ margin: 0 }}>
-                    {data.access.own_posts
+                    {overview.access.own_posts
                       ? "Eigen posts kunnen worden opgehaald."
                       : "De koppeling is niet compleet. Eigen posts, statistieken en concurrenten blijven dicht tot je opnieuw koppelt. Bereik en interacties zijn leeg, niet nul."}
                   </p>

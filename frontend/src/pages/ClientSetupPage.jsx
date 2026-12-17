@@ -5,6 +5,7 @@ import MetaConnectFlow from "../components/MetaConnectFlow.jsx";
 import { metaForDisplay } from "../metaLoginDisplay.js";
 import { dashboardClientsUrl, notifyMetaOauthResult } from "../oauthBridge.js";
 import { useMetaLogin } from "../useMetaLogin.js";
+import { reconcileConfirmStatus, reconcilePdfStatus } from "../onboardingReconcile.js";
 
 const STEPS = [
   { id: 1, title: "Klantgegevens en accounts", short: "Klant en accounts" },
@@ -390,6 +391,11 @@ export default function ClientSetupPage({
   const dirtyRef = useRef(false);
   const viewGenerationRef = useRef(0);
   const boundClientRef = useRef(client?.id || null);
+  const pdfLockRef = useRef(false);
+  const suspendAutosaveRef = useRef(false);
+  const saveEpochRef = useRef(0);
+  const metaSeqRef = useRef(0);
+  const reloadSeqRef = useRef(0);
 
   // oauthClientId is only for OAuth return; never reuse the sidebar selection for a new client.
   const activeId = clientId || client?.id || (isNew ? null : oauthClientId) || null;
@@ -423,7 +429,9 @@ export default function ClientSetupPage({
         setMeta(null);
         return null;
       }
+      const seq = ++metaSeqRef.current;
       const payload = await api(`/api/clients/${id}/meta`);
+      if (seq !== metaSeqRef.current) return payload;
       setMeta(payload);
       return payload;
     },
@@ -461,12 +469,17 @@ export default function ClientSetupPage({
         return null;
       }
       const ticket = viewGenerationRef.current;
+      const seq = ++reloadSeqRef.current;
       const [strat, fig, cmp] = await Promise.all([
         api(`/api/clients/${id}/strategy`),
         api(`/api/clients/${id}/figma-planning`),
         api(`/api/clients/${id}/comparison`),
       ]);
-      if (ticket !== viewGenerationRef.current || String(boundClientRef.current) !== String(id)) {
+      if (
+        seq !== reloadSeqRef.current ||
+        ticket !== viewGenerationRef.current ||
+        String(boundClientRef.current) !== String(id)
+      ) {
         return null;
       }
       const stored = preserveDraft ? readStoredDraft(id) : null;
@@ -701,10 +714,15 @@ export default function ClientSetupPage({
   const nameOk = Boolean((name || "").trim()) && Boolean(activeId);
   const websiteValue = String(answers.website || websiteDraft || "").trim();
   const websiteOk = looksLikeWebsite(websiteValue);
-  const reviewSource = proposalDraft
+  const serverProposal =
+    strategy?.pending_proposal && typeof strategy.pending_proposal === "object"
+      ? strategy.pending_proposal
+      : null;
+  const activeProposal = proposalDraft || serverProposal;
+  const reviewSource = activeProposal
     ? {
-        ...(proposalDraft.start_answers || {}),
-        ...(proposalDraft.strategy_fields || {}),
+        ...(activeProposal.start_answers || {}),
+        ...(activeProposal.strategy_fields || {}),
       }
     : {
         ...(answers || {}),
@@ -728,10 +746,11 @@ export default function ClientSetupPage({
         : { kind: "todo", label: "Nog uploaden" };
     }
     if (stepId === 3) {
+      if (activeProposal) return { kind: "review", label: "Controleren" };
+      if (strategy?.strategy_fields?.proposal_confirmed_at) return { kind: "ready", label: "Klaar" };
       if (!incompleteReviewLabels(reviewSource, notApplicable).length) {
         return { kind: "ready", label: "Klaar" };
       }
-      if (proposalDraft) return { kind: "review", label: "Controleren" };
       return { kind: "todo", label: "Nog controleren" };
     }
     return canFinish ? { kind: "ready", label: "Klaar" } : { kind: "todo", label: "Nog afronden" };
@@ -772,6 +791,8 @@ export default function ClientSetupPage({
       autosaveTimerRef.current = null;
     }
     const run = async () => {
+      const epoch = saveEpochRef.current;
+      if (suspendAutosaveRef.current) return true;
       const clientAtStart = activeId;
       const ticket = viewGenerationRef.current;
       const draft = currentDraftPayload();
@@ -926,7 +947,7 @@ export default function ClientSetupPage({
         return true;
       } catch (exc) {
         writeStoredDraft(clientAtStart, draft);
-        if (stillHere()) {
+        if (stillHere() && epoch === saveEpochRef.current && !suspendAutosaveRef.current) {
           dirtyRef.current = true;
           setSaveStatus("error");
           setLocalError(dutchSaveError(exc));
@@ -1068,7 +1089,21 @@ export default function ClientSetupPage({
     }
   }
 
+  const setupLocked =
+    busy === "import" ||
+    busy === "proposal" ||
+    busy === "recheck" ||
+    linkPhase === "checking" ||
+    linkPhase === "linking";
+  const setupLockLabel =
+    busy === "import"
+      ? "PDF verwerken…"
+      : busy === "proposal"
+        ? "Gegevens opslaan…"
+        : "Koppeling controleren…";
+
   async function goToStep(nextStep) {
+    if (setupLocked) return;
     if (nextStep < step) {
       const back = setupStepAfterClick({
         current: step,
@@ -1167,15 +1202,29 @@ export default function ClientSetupPage({
   }
 
   async function recheck() {
-    if (!activeId) return;
+    if (!activeId || busy === "recheck" || linkPhase === "checking") return;
     setBusy("recheck");
+    setLocalError("");
     try {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const latest = await refreshMeta();
+        if (latest?.pages?.selectable?.length) {
+          setLocalNotice("De accounts van Meta staan hieronder. Kies de pagina voor deze klant.");
+          return;
+        }
+        if (attempt < 5) await new Promise((resolve) => window.setTimeout(resolve, 700));
+      }
       const payload = await api(`/api/clients/${activeId}/meta/recheck`, { method: "POST", body: {} });
       await loadClients();
       await refreshMeta();
       setLocalNotice(payload.message || "Koppeling gecontroleerd.");
     } catch (exc) {
       await loadClients();
+      const latest = await refreshMeta().catch(() => null);
+      if (latest?.pages?.selectable?.length) {
+        setLocalNotice("De accounts van Meta staan hieronder. Kies de pagina voor deze klant.");
+        return;
+      }
       setLocalError(exc.message);
     } finally {
       setBusy("");
@@ -1272,10 +1321,69 @@ export default function ClientSetupPage({
     return next;
   }
 
+  function sleep(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+
+  async function pollPdfStrategy(clientId) {
+    const started = Date.now();
+    let latest = null;
+    let state = { kind: "absent" };
+    while (Date.now() - started < 90000) {
+      latest = await api(`/api/clients/${clientId}/strategy`);
+      state = reconcilePdfStatus(latest);
+      if (state.kind === "processing") {
+        await sleep(1500);
+        continue;
+      }
+      if (state.kind === "absent" && Date.now() - started < 1200) {
+        await sleep(400);
+        continue;
+      }
+      return { latest, state };
+    }
+    return { latest, state };
+  }
+
+  async function stagePdfPreview(clientId, preview) {
+    if (!preview?.proposed) return api(`/api/clients/${clientId}/strategy`);
+    try {
+      return await api(`/api/clients/${clientId}/strategy/import/apply`, {
+        method: "POST",
+        body: {
+          proposed: preview.proposed,
+          preserve_manual: true,
+          stage_only: true,
+          source_kind: preview.source_kind || "strategy_pdf",
+          filename: preview.filename || "",
+          file_ref: preview.file_ref || "",
+        },
+      });
+    } catch (exc) {
+      if (!exc.uncertain) throw exc;
+      const { latest, state } = await pollPdfStrategy(clientId);
+      if (state.kind === "ready") return latest;
+      throw exc;
+    }
+  }
+
+  function showPdfConcept(saved, notice) {
+    const next = adoptStrategy(saved);
+    const proposal = next?.pending_proposal || saved?.pending_proposal || null;
+    if (proposal) setProposalDraft(proposal);
+    setPdfPhase("Gereed.");
+    setStep(3);
+    setLocalNotice(notice || "De gegevens staan klaar. Controleer en bevestig ze in de laatste stap.");
+    setSaveStatus("saved");
+  }
+
   async function previewPdfImport(file) {
-    if (!activeId || !file) return;
+    if (!activeId || !file || pdfLockRef.current) return;
+    pdfLockRef.current = true;
+    suspendAutosaveRef.current = true;
+    saveEpochRef.current += 1;
     setBusy("import");
-      setPdfPhase("PDF uploaden.");
+    setPdfPhase("PDF uploaden.");
     setLocalError("");
     setImportNote("");
     setCanvaImportHint("");
@@ -1286,15 +1394,60 @@ export default function ClientSetupPage({
       window.setTimeout(() => {
         setPdfPhase((current) => (current === "Document uitlezen." ? "Gegevens analyseren." : current));
       }, 700);
-      const preview = await api(`/api/clients/${activeId}/strategy/import/pdf-preview`, {
-        method: "POST",
-        body,
-        raw: true,
-      });
+      let preview = null;
+      try {
+        preview = await api(`/api/clients/${activeId}/strategy/import/pdf-preview`, {
+          method: "POST",
+          body,
+          raw: true,
+        });
+      } catch (exc) {
+        const polled = await pollPdfStrategy(activeId);
+        if (polled.state.kind === "ready") {
+          preview = polled.state.preview || { proposed: polled.state.proposal };
+          if (polled.state.proposal && !preview.proposed) preview = { ...preview, proposed: null };
+          showPdfConcept(polled.latest);
+          return;
+        }
+        if (polled.state.kind === "processing") {
+          const error = new Error(
+            "De PDF wordt nog verwerkt. Status ophalen start geen tweede verwerking.",
+          );
+          error.retrySafe = "status";
+          throw error;
+        }
+        if (polled.state.kind === "failed") {
+          throw new Error(polled.state.message);
+        }
+        throw exc;
+      }
+      if (preview?.status === "processing") {
+        setPdfPhase("Gegevens analyseren.");
+        const polled = await pollPdfStrategy(activeId);
+        if (polled.state.kind !== "ready") {
+          const error = new Error(
+            polled.state.kind === "failed"
+              ? polled.state.message
+              : "De PDF wordt nog verwerkt. Status ophalen start geen tweede verwerking.",
+          );
+          error.retrySafe = polled.state.kind === "failed" ? "upload" : "status";
+          throw error;
+        }
+        preview = polled.state.preview || preview;
+        if (polled.state.proposal) {
+          showPdfConcept(polled.latest);
+          return;
+        }
+      }
       const stored = await api(`/api/clients/${activeId}/strategy`);
-      adoptStrategy(stored);
+      const already = reconcilePdfStatus(stored);
+      if (already.kind === "ready" && already.proposal) {
+        preview = already.preview || preview;
+      } else {
+        adoptStrategy(stored);
+      }
       setImportPreview(preview);
-      const haystack = `${preview.excerpt || ""} ${preview.filename || ""}`.toLowerCase().replace(/\s+/g, "");
+      const haystack = `${preview?.excerpt || ""} ${preview?.filename || ""}`.toLowerCase().replace(/\s+/g, "");
       const clientName = String(nameDraftRef.current || name || "").trim();
       const compactName = clientName.toLowerCase().replace(/\s+/g, "");
       if (compactName.length >= 3 && haystack && !haystack.includes(compactName)) {
@@ -1306,34 +1459,35 @@ export default function ClientSetupPage({
         setNameWarning("");
         nameChoiceRef.current = null;
         if (!proceed) {
+          await api(`/api/clients/${activeId}/strategy/proposal/discard`, { method: "POST", body: {} }).catch(
+            () => {},
+          );
+          const cleared = await api(`/api/clients/${activeId}/strategy`);
+          adoptStrategy(cleared);
+          setProposalDraft(null);
           setLocalNotice("PDF bewaard. De gegevens zijn niet klaargezet.");
+          setPdfPhase("Gereed.");
           return;
         }
       }
       setPdfPhase("Gegevens analyseren.");
       setPdfPhase("Gegevens klaarzetten.");
-      const payload = await api(`/api/clients/${activeId}/strategy/import/apply`, {
-        method: "POST",
-        body: {
-          proposed: preview.proposed,
-          preserve_manual: true,
-          stage_only: true,
-          source_kind: preview.source_kind || "strategy_pdf",
-          filename: preview.filename || "",
-          file_ref: preview.file_ref || "",
-        },
-      });
-      setProposalDraft(payload.pending_proposal || null);
-      const confirmed = await api(`/api/clients/${activeId}/strategy`);
-      adoptStrategy(confirmed);
-      setPdfPhase("Gereed.");
-      setLocalNotice("De gegevens staan klaar. Controleer en bevestig ze in de laatste stap.");
+      const staged = await stagePdfPreview(activeId, preview);
+      const confirmed = staged?.pending_proposal ? staged : await api(`/api/clients/${activeId}/strategy`);
+      showPdfConcept(confirmed);
     } catch (exc) {
+      const polled = await pollPdfStrategy(activeId).catch(() => null);
+      if (polled?.state?.kind === "ready") {
+        showPdfConcept(polled.latest);
+        return;
+      }
       setLocalError(dutchSaveError(exc));
       setImportPreview(null);
+      setPdfPhase("");
     } finally {
+      pdfLockRef.current = false;
+      suspendAutosaveRef.current = false;
       setBusy("");
-      setPdfPhase((current) => (current === "Gereed." ? current : ""));
     }
   }
 
@@ -1499,15 +1653,15 @@ export default function ClientSetupPage({
       "reactiebeleid",
     ]);
     const primary = group.keys[0];
-    if (proposalDraft) {
-      const start = { ...(proposalDraft.start_answers || {}) };
-      const fields = { ...(proposalDraft.strategy_fields || {}) };
+    if (activeProposal) {
+      const start = { ...(activeProposal.start_answers || {}) };
+      const fields = { ...(activeProposal.strategy_fields || {}) };
       group.keys.forEach((key, index) => {
         const nextValue = index === 0 ? value : "";
         if (fieldKeys.has(key)) fields[key] = nextValue;
         else start[key] = nextValue;
       });
-      const nextProposal = { ...proposalDraft, start_answers: start, strategy_fields: fields };
+      const nextProposal = { ...activeProposal, start_answers: start, strategy_fields: fields };
       setProposalDraft(nextProposal);
       const current = strategyRef.current || strategy;
       const next = {
@@ -1543,37 +1697,78 @@ export default function ClientSetupPage({
     });
   }
 
+  function applyConfirmedStrategy(payload) {
+    const next = {
+      ...payload,
+      start_answers: mergeAnswersPreferLocal(
+        payload.start_answers || {},
+        answersDraftRef.current || {},
+      ),
+    };
+    answersDraftRef.current = next.start_answers;
+    strategyRef.current = next;
+    setStrategy(next);
+    setProposalDraft(null);
+    setSaveStatus("saved");
+    setLocalError("");
+    writeStoredDraft(activeId, {
+      start_answers: next.start_answers,
+      canvaUrl: canvaDraftRef.current,
+      figmaUrl: figmaUrlDraftRef.current,
+      figmaKey: figmaKeyDraftRef.current,
+    });
+    setLocalNotice("Voorstel goedgekeurd. Alleen eerder lege velden zijn bijgewerkt.");
+  }
+
   async function approveProposal() {
-    if (!activeId || !proposalDraft) return;
+    const proposal = proposalDraft || strategyRef.current?.pending_proposal;
+    if (!activeId || !proposal || busy === "proposal") return;
+    suspendAutosaveRef.current = true;
+    saveEpochRef.current += 1;
     setBusy("proposal");
     setLocalError("");
     try {
-      const payload = await api(`/api/clients/${activeId}/strategy/proposal/approve`, {
-        method: "POST",
-        body: { proposal: proposalDraft },
-      });
-      const next = {
-        ...payload,
-        start_answers: mergeAnswersPreferLocal(
-          payload.start_answers || {},
-          answersDraftRef.current || {},
-        ),
-      };
-      answersDraftRef.current = next.start_answers;
-      strategyRef.current = next;
-      setStrategy(next);
-      setProposalDraft(null);
-      setStep(4);
-      writeStoredDraft(activeId, {
-        start_answers: next.start_answers,
-        canvaUrl: canvaDraftRef.current,
-        figmaUrl: figmaUrlDraftRef.current,
-        figmaKey: figmaKeyDraftRef.current,
-      });
-      setLocalNotice("Voorstel goedgekeurd. Alleen eerder lege velden zijn bijgewerkt.");
+      let payload;
+      try {
+        payload = await api(`/api/clients/${activeId}/strategy/proposal/approve`, {
+          method: "POST",
+          body: { proposal },
+        });
+      } catch (exc) {
+        if (!exc.uncertain) throw exc;
+        payload = null;
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          const latest = await api(`/api/clients/${activeId}/strategy`);
+          const state = reconcileConfirmStatus(latest);
+          if (state.kind === "saved") {
+            payload = latest;
+            break;
+          }
+          if (state.kind === "retry" && attempt === 5) {
+            const error = new Error("De bevestiging is nog niet opgeslagen. Opnieuw proberen is veilig.");
+            error.retrySafe = "confirm";
+            throw error;
+          }
+          await sleep(800);
+        }
+        if (!payload) throw exc;
+      }
+      const state = reconcileConfirmStatus(payload);
+      if (state.kind === "retry") {
+        const error = new Error("De bevestiging is nog niet opgeslagen. Opnieuw proberen is veilig.");
+        error.retrySafe = "confirm";
+        throw error;
+      }
+      applyConfirmedStrategy(payload);
     } catch (exc) {
+      const latest = await api(`/api/clients/${activeId}/strategy`).catch(() => null);
+      if (latest && reconcileConfirmStatus(latest).kind === "saved") {
+        applyConfirmedStrategy(latest);
+        return;
+      }
       setLocalError(dutchSaveError(exc));
     } finally {
+      suspendAutosaveRef.current = false;
       setBusy("");
     }
   }
@@ -1587,7 +1782,9 @@ export default function ClientSetupPage({
         method: "POST",
         body: {},
       });
-      setStrategy((cur) => ({ ...(cur || {}), ...payload, start_answers: answersDraftRef.current }));
+      const next = { ...(strategyRef.current || {}), ...payload, start_answers: answersDraftRef.current };
+      strategyRef.current = next;
+      setStrategy(next);
       setProposalDraft(null);
       setLocalNotice("Voorstel verworpen. Handmatige antwoorden ongewijzigd.");
     } catch (exc) {
@@ -1714,10 +1911,10 @@ export default function ClientSetupPage({
     setLocalError("");
     try {
       await flushAutosave();
-      if (proposalDraft) {
+      if (activeProposal) {
         await api(`/api/clients/${activeId}/strategy/proposal/approve`, {
           method: "POST",
-          body: { proposal: proposalDraft },
+          body: { proposal: activeProposal },
         });
       }
       const strat = (await api(`/api/clients/${activeId}/strategy`)) || strategyRef.current || strategy;
@@ -1810,7 +2007,7 @@ export default function ClientSetupPage({
               key={item.id}
               type="button"
               className={`setup-step${step === item.id ? " is-active" : ""}${locked ? " is-locked" : ""}`}
-              disabled={locked}
+              disabled={locked || setupLocked}
               onClick={() => goToStep(item.id)}
             >
               <span className="setup-step-num">{item.id}</span>
@@ -1831,6 +2028,12 @@ export default function ClientSetupPage({
           );
         })}
       </nav>
+
+      {setupLocked ? (
+        <p className="action-lock-banner" role="status" aria-live="polite">
+          {setupLockLabel}
+        </p>
+      ) : null}
 
       {activeId ? (
         <div className="setup-save-status" aria-live="polite">
@@ -1854,7 +2057,7 @@ export default function ClientSetupPage({
       ) : null}
 
       {localNotice && linkPhase !== "linking" ? <p className="banner">{localNotice}</p> : null}
-      {localError && linkPhase !== "linking" && !attemptError && saveStatus !== "error" ? (
+      {localError && linkPhase !== "linking" && linkPhase !== "checking" && !attemptError ? (
         <p className="banner error">{localError}</p>
       ) : null}
 
@@ -2068,7 +2271,7 @@ export default function ClientSetupPage({
                     type="file"
                     accept="application/pdf,.pdf"
                     hidden
-                    disabled={busy === "import" || !activeId}
+                    disabled={busy === "import" || setupLocked || !activeId}
                     onChange={(event) => {
                       const file = event.target.files?.[0];
                       if (file) previewPdfImport(file);
@@ -2709,17 +2912,19 @@ export default function ClientSetupPage({
       {step === 3 ? (
         <section className="card stack">
           <p className="hint">
-            {proposalDraft
+            {activeProposal
               ? "Dit is het concept uit de PDF. Bestaande gegevens blijven staan tot je bevestigt."
-              : "Er staat nog geen PDF-concept klaar. Upload eerst de onboarding-PDF."}
+              : strategy?.strategy_fields?.proposal_confirmed_at
+                ? "De gegevens zijn bevestigd. Alleen eerder lege velden zijn ingevuld."
+                : "Er staat nog geen PDF-concept klaar. Upload eerst de onboarding-PDF."}
           </p>
           {reviewInfo ? <p className="banner">{reviewInfo}</p> : null}
           <div className="stack">
             {REVIEW_GROUPS.map((group) => {
-              const source = proposalDraft
+              const source = activeProposal
                 ? {
-                    ...(proposalDraft.start_answers || {}),
-                    ...(proposalDraft.strategy_fields || {}),
+                    ...(activeProposal.start_answers || {}),
+                    ...(activeProposal.strategy_fields || {}),
                   }
                 : {
                     ...(answers || {}),
@@ -2761,10 +2966,10 @@ export default function ClientSetupPage({
               );
             })}
           </div>
-          {proposalDraft ? (
+          {activeProposal ? (
             <div className="row-actions">
               <button className="primary" type="button" disabled={busy === "proposal"} onClick={approveProposal}>
-                Gegevens bevestigen
+                {busy === "proposal" ? "Gegevens opslaan…" : "Gegevens bevestigen"}
               </button>
               <button className="secondary" type="button" disabled={busy === "proposal"} onClick={discardProposal}>
                 Concept niet gebruiken

@@ -6,8 +6,10 @@ PDF export. Preview never overwrites manual answers until she confirms save.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -1204,7 +1206,125 @@ def suggest_fields_with_images(images: list[bytes]) -> dict[str, dict[str, str]]
     return _parse_ai_fields(raw, source_text=None)
 
 
-def preview_strategy_pdf(file_bytes: bytes, *, filename: str = "") -> dict[str, Any]:
+_PDF_JOB_STALE_SECONDS = 180
+
+
+def pdf_digest(file_bytes: bytes) -> str:
+    return hashlib.sha256(file_bytes).hexdigest()
+
+
+def _parse_job_time(value: str) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def claim_pdf_import_job(conn, client_id: int, digest: str, filename: str) -> dict[str, Any]:
+    """Start one PDF read per file hash. A repeat while it runs does not start another."""
+    current = get_strategy(conn, client_id)
+    fields = dict(current.get("strategy_fields") or {})
+    job = fields.get("pdf_import_job") if isinstance(fields.get("pdf_import_job"), dict) else {}
+    now = datetime.now(timezone.utc)
+    if (
+        job.get("sha256") == digest
+        and job.get("status") == "ready"
+        and isinstance(job.get("preview"), dict)
+    ):
+        return {"action": "ready", "preview": dict(job["preview"])}
+    if job.get("sha256") == digest and job.get("status") == "processing":
+        started = _parse_job_time(str(job.get("started_at") or ""))
+        age = (now - started).total_seconds() if started else _PDF_JOB_STALE_SECONDS
+        if age < _PDF_JOB_STALE_SECONDS:
+            return {"action": "processing", "token": job.get("token")}
+    token = now.isoformat()
+    fields["pdf_import_job"] = {
+        "sha256": digest,
+        "filename": filename or "strategie.pdf",
+        "status": "processing",
+        "token": token,
+        "started_at": token,
+        "error": "",
+    }
+    save_strategy(
+        conn,
+        client_id,
+        account_info=current.get("account_info"),
+        start_answers=current.get("start_answers"),
+        strategy_fields=fields,
+        source_notes=current.get("source_notes"),
+        mark_complete=False,
+    )
+    return {"action": "start", "token": token}
+
+
+def complete_pdf_import_job(
+    conn,
+    client_id: int,
+    digest: str,
+    token: str,
+    preview: dict[str, Any],
+) -> bool:
+    """Store the preview only for the job that claimed this file."""
+    current = get_strategy(conn, client_id)
+    fields = dict(current.get("strategy_fields") or {})
+    job = fields.get("pdf_import_job") if isinstance(fields.get("pdf_import_job"), dict) else {}
+    if job.get("sha256") != digest or job.get("token") != token:
+        return False
+    fields["pdf_import_job"] = {
+        **job,
+        "status": "ready",
+        "error": "",
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+        "preview": preview,
+    }
+    save_strategy(
+        conn,
+        client_id,
+        account_info=current.get("account_info"),
+        start_answers=current.get("start_answers"),
+        strategy_fields=fields,
+        source_notes=current.get("source_notes"),
+        mark_complete=False,
+    )
+    return True
+
+
+def fail_pdf_import_job(conn, client_id: int, digest: str, token: str, message: str) -> None:
+    current = get_strategy(conn, client_id)
+    fields = dict(current.get("strategy_fields") or {})
+    job = fields.get("pdf_import_job") if isinstance(fields.get("pdf_import_job"), dict) else {}
+    if job.get("sha256") != digest or job.get("token") != token or job.get("status") == "ready":
+        return
+    fields["pdf_import_job"] = {
+        **job,
+        "status": "failed",
+        "error": str(message or "De PDF kon niet worden verwerkt.")[:400],
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+    }
+    save_strategy(
+        conn,
+        client_id,
+        account_info=current.get("account_info"),
+        start_answers=current.get("start_answers"),
+        strategy_fields=fields,
+        source_notes=current.get("source_notes"),
+        mark_complete=False,
+    )
+
+
+def preview_strategy_pdf(
+    file_bytes: bytes,
+    *,
+    filename: str = "",
+    simulate: bool = False,
+) -> dict[str, Any]:
     if not file_bytes:
         raise ValueError("Leeg PDF-bestand.")
     if len(file_bytes) > 100_000_000:
@@ -1226,10 +1346,12 @@ def preview_strategy_pdf(file_bytes: bytes, *, filename: str = "") -> dict[str, 
             )
     else:
         sections = _split_sections(text)
-        try:
-            ai = suggest_fields_with_ai(text)
-        except Exception:
-            ai = {"start_answers": {}, "strategy_fields": {}}
+        ai = {"start_answers": {}, "strategy_fields": {}}
+        if not simulate:
+            try:
+                ai = suggest_fields_with_ai(text)
+            except Exception:
+                ai = {"start_answers": {}, "strategy_fields": {}}
         if ai.get("start_answers") or ai.get("strategy_fields"):
             mapped = {
                 "start_answers": dict(ai.get("start_answers") or {}),
@@ -1262,6 +1384,25 @@ def preview_strategy_pdf(file_bytes: bytes, *, filename: str = "") -> dict[str, 
         ],
         "filled_keys": sorted(filled.keys()),
     }
+
+
+def _same_proposal(existing: Any, staged: dict[str, Any]) -> bool:
+    if not isinstance(existing, dict):
+        return False
+
+    def norm(block: Any) -> dict[str, str]:
+        return {
+            str(key): str(value).strip()
+            for key, value in dict(block or {}).items()
+            if str(value or "").strip()
+        }
+
+    return (
+        norm(existing.get("start_answers")) == norm(staged.get("start_answers"))
+        and norm(existing.get("strategy_fields")) == norm(staged.get("strategy_fields"))
+        and str(existing.get("source_kind") or "") == str(staged.get("source_kind") or "")
+        and str(existing.get("filename") or "") == str(staged.get("filename") or "")
+    )
 
 
 def apply_strategy_import(
@@ -1337,20 +1478,27 @@ def apply_strategy_import(
                 if not str(fields.get(k) or "").strip()
             }
         has_proposal_content = bool(proposed_answers or proposed_fields)
+        staged = {
+            "start_answers": proposed_answers,
+            "strategy_fields": proposed_fields,
+            "source_notes": list(proposed.get("source_notes") or []),
+            "field_sources": dict(proposed.get("field_sources") or {}),
+            "source_kind": source_kind or "import",
+            "filename": filename or "",
+            "preserve_manual": bool(preserve_manual),
+        }
+        existing_pending = fields.get("pending_proposal")
+        current_ref = str((current.get("strategy_fields") or {}).get("strategy_pdf_ref") or "")
+        new_ref = str(fields.get("strategy_pdf_ref") or "")
+        if has_proposal_content and _same_proposal(existing_pending, staged) and current_ref == new_ref:
+            return get_strategy(conn, client_id)
         if has_proposal_content:
-            fields["pending_proposal"] = {
-                "start_answers": proposed_answers,
-                "strategy_fields": proposed_fields,
-                "source_notes": list(proposed.get("source_notes") or []),
-                "field_sources": dict(proposed.get("field_sources") or {}),
-                "source_kind": source_kind or "import",
-                "filename": filename or "",
-                "preserve_manual": bool(preserve_manual),
-            }
+            fields["pending_proposal"] = staged
+            fields["proposal_confirmed_at"] = None
             fields["review_status"] = "te_controleren"
         else:
             # PDF/Canva meta may still be stored; no empty proposal that blocks afronden.
-            fields.pop("pending_proposal", None)
+            fields["pending_proposal"] = None
             if fields.get("review_status") == "te_controleren":
                 fields["review_status"] = "concept"
         return save_strategy(
@@ -1398,7 +1546,16 @@ def approve_strategy_proposal(
     """Merge staged proposal into the saved strategy after editor approval."""
     current = get_strategy(conn, client_id)
     fields = dict(current["strategy_fields"] or {})
-    pending = edited_proposal or fields.get("pending_proposal")
+    stored = fields.get("pending_proposal")
+    has_stored = isinstance(stored, dict) and (
+        stored.get("start_answers") or stored.get("strategy_fields")
+    )
+    if not has_stored:
+        # A repeated confirm after a lost response must not fail or apply twice.
+        if fields.get("proposal_confirmed_at"):
+            return current
+        raise ValueError("Er is geen voorstel om goed te keuren.")
+    pending = edited_proposal or stored
     if not isinstance(pending, dict):
         raise ValueError("Er is geen voorstel om goed te keuren.")
     answers = dict(current["start_answers"] or {})
@@ -1425,7 +1582,8 @@ def approve_strategy_proposal(
         if note and note not in notes:
             notes.append(note)
 
-    fields.pop("pending_proposal", None)
+    fields["pending_proposal"] = None
+    fields["proposal_confirmed_at"] = datetime.now(timezone.utc).isoformat()
     fields["review_status"] = "concept"
     competitor_text = str(fields.get("concurrenten") or "").strip()
     if competitor_text:
@@ -1455,7 +1613,8 @@ def discard_strategy_proposal(conn, client_id: int) -> dict[str, Any]:
     fields = dict(current["strategy_fields"] or {})
     if "pending_proposal" not in fields:
         return current
-    fields.pop("pending_proposal", None)
+    fields["pending_proposal"] = None
+    fields["proposal_confirmed_at"] = None
     fields["review_status"] = "concept"
     return save_strategy(
         conn,

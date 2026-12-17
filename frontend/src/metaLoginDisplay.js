@@ -1,6 +1,7 @@
 /** Pure helpers for Meta login attempt status (shared by Klant inrichten / MetaConnectFlow). */
 
 export const META_LINKING_LABEL = "Bezig met koppelen…";
+export const META_CHECKING_LABEL = "Koppeling controleren…";
 export const META_ABORTED_LABEL = "Koppeling afgebroken";
 
 /**
@@ -15,6 +16,9 @@ export function metaAttemptBanner({
   statusLabel = "",
   connected = false,
 } = {}) {
+  if (linkPhase === "checking") {
+    return { kind: "progress", text: META_CHECKING_LABEL };
+  }
   if (linkPhase === "linking") {
     return { kind: "progress", text: META_LINKING_LABEL };
   }
@@ -51,7 +55,7 @@ export function metaAttemptBanner({
 /** Strip stored previous-attempt detail from meta while a new attempt is active. */
 export function metaForDisplay(meta, { linkPhase, attemptError } = {}) {
   if (!meta) return meta;
-  if (linkPhase === "linking" || linkPhase === "aborted" || attemptError) {
+  if (linkPhase === "linking" || linkPhase === "checking" || linkPhase === "aborted" || attemptError) {
     return { ...meta, status_detail: null };
   }
   return meta;

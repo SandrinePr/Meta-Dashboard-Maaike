@@ -362,16 +362,23 @@ def save_strategy(
     existing_fields = dict(current.get("strategy_fields") or {})
     if strategy_fields is not None:
         fields = dict(strategy_fields)
-        # Preserve server-managed PDF reference if the caller sent an older strategy_fields snapshot.
+        # Preserve server-managed keys when an older autosave snapshot omits them.
+        # An explicit null clears pending proposal, confirmation and the PDF job.
+        clearable = {"pending_proposal", "proposal_confirmed_at", "pdf_import_job"}
         for meta_key in (
             "last_pdf_meta",
             "strategy_pdf_ref",
             "website_read_cache",
             "answer_provenance",
             "field_provenance",
+            "pending_proposal",
+            "proposal_confirmed_at",
+            "pdf_import_job",
         ):
             if meta_key not in fields and meta_key in existing_fields:
                 fields[meta_key] = existing_fields[meta_key]
+            elif meta_key in clearable and fields.get(meta_key) is None:
+                fields.pop(meta_key, None)
     else:
         fields = existing_fields
     notes = source_notes if source_notes is not None else current["source_notes"]

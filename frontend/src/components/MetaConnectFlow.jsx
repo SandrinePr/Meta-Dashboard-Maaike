@@ -36,6 +36,20 @@ export default function MetaConnectFlow({
     connected,
   });
 
+  if (linkPhase === "checking") {
+    return (
+      <section className="card stack meta-step" aria-busy="true">
+        <h3>Koppeling controleren…</h3>
+        <p className="banner" role="status">
+          Koppeling controleren…
+        </p>
+        <p className="hint">
+          HAMSTER haalt de accounts op die je bij Meta hebt gekozen. Je hoeft niet opnieuw te koppelen.
+        </p>
+      </section>
+    );
+  }
+
   if (connected && !choosing) {
     return (
       <section className="card stack meta-step">

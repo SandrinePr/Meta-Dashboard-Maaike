@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   META_ABORTED_LABEL,
+  META_CHECKING_LABEL,
   META_LINKING_LABEL,
   metaAttemptBanner,
   metaForDisplay,
@@ -23,6 +24,16 @@ describe("metaAttemptBanner — fail then new attempt", () => {
     });
     assert.equal(banner?.kind, "error");
     assert.match(banner.text, /Error validating client secret/);
+  });
+
+  it("shows Koppeling controleren while accounts are being refreshed", () => {
+    const banner = metaAttemptBanner({
+      linkPhase: "checking",
+      metaError: OLD_SECRET_ERROR,
+      statusDetail: OLD_SECRET_ERROR,
+      connected: true,
+    });
+    assert.deepEqual(banner, { kind: "progress", text: META_CHECKING_LABEL });
   });
 
   it("hides the previous failure while linking and shows Bezig met koppelen…", () => {

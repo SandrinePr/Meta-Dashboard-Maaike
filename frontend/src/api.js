@@ -30,12 +30,21 @@ export async function api(path, { method = "GET", body, raw = false } = {}) {
   const isForm = typeof FormData !== "undefined" && body instanceof FormData;
   const headers = { ...storedAuthHeader() };
   if (!(body === undefined || isForm || raw)) headers["Content-Type"] = "application/json";
-  const response = await fetch(apiUrl(path), {
-    method,
-    credentials: "include",
-    headers,
-    body: body === undefined ? undefined : isForm || raw ? body : JSON.stringify(body),
-  });
+  let response;
+  try {
+    response = await fetch(apiUrl(path), {
+      method,
+      credentials: "include",
+      headers,
+      body: body === undefined ? undefined : isForm || raw ? body : JSON.stringify(body),
+    });
+  } catch (exc) {
+    const error = new Error(apiFailureMessage(0, ""));
+    error.status = 0;
+    error.uncertain = true;
+    error.cause = exc;
+    throw error;
+  }
   const text = await response.text();
   let payload = null;
   if (text) {
@@ -49,6 +58,12 @@ export async function api(path, { method = "GET", body, raw = false } = {}) {
     const detail = payload && typeof payload.detail === "string" ? payload.detail : "";
     const error = new Error(apiFailureMessage(response.status, detail));
     error.status = response.status;
+    // Proxy timeouts and dropped connections can arrive after the server saved.
+    error.uncertain =
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504 ||
+      !detail;
     throw error;
   }
   return payload;

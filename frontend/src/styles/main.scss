@@ -2884,6 +2884,16 @@ button.linkish {
   border-color: rgba(120, 128, 144, 0.35);
 }
 
+.action-lock-banner {
+  margin: 0;
+  padding: 0.85rem 1rem;
+  border-radius: 0.6rem;
+  background: #1d4f91;
+  color: #fff;
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+
 .setup-save-status {
   min-height: 1.25rem;
   font-size: 0.85rem;
