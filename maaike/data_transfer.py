@@ -79,8 +79,26 @@ def create_pre_import_backup() -> Path:
     raise OSError(f"Could not create pre-import backup: {last_error}")
 
 
-def export_package(conn, *, client_id: int | None = None) -> dict[str, Any]:
-    """Build a portable backup package without secrets."""
+def _activity_key(event: dict[str, Any], client_id: int | None) -> tuple:
+    """Identify one logged event, regardless of its row id or the moment it was imported."""
+    return (
+        client_id,
+        str(event.get("occurred_at") or ""),
+        str(event.get("activity_type") or ""),
+        str(event.get("status") or ""),
+        str(event.get("title") or ""),
+        str(event.get("details") or ""),
+    )
+
+
+def export_package(
+    conn, *, client_id: int | None = None, separate_files: bool = False
+) -> dict[str, Any]:
+    """Build a portable backup package without secrets.
+
+    With ``separate_files`` a PDF that already has its own file in the persist
+    location is listed by reference only, so every save does not resend it.
+    """
     clients_q = "SELECT * FROM clients"
     params: list[Any] = []
     if client_id is not None:
@@ -138,18 +156,24 @@ def export_package(conn, *, client_id: int | None = None) -> dict[str, Any]:
 
     strategy_files = []
     if _table_exists(conn, "client_strategy_files"):
+        from maaike.strategy_files import ensure_strategy_file_table, local_pdf_bytes
+
+        ensure_strategy_file_table(conn)
         for r in conn.execute(
             f"""
             SELECT client_id, file_ref, filename, mime_type, byte_size, sha256,
-                   status, content, created_at, updated_at
+                   status, stored_remote, created_at, updated_at
             FROM client_strategy_files
             WHERE client_id IN ({placeholders})
             ORDER BY client_id, id
             """,
             ids,
         ).fetchall():
-            raw_content = r["content"] or b""
-            if not raw_content:
+            stored_remote = bool(r["stored_remote"])
+            raw_content = b""
+            if not (separate_files and stored_remote):
+                raw_content = local_pdf_bytes(conn, int(r["client_id"]), str(r["file_ref"])) or b""
+            if not raw_content and not stored_remote:
                 continue
             strategy_files.append(
                 {
@@ -160,7 +184,8 @@ def export_package(conn, *, client_id: int | None = None) -> dict[str, Any]:
                     "byte_size": int(r["byte_size"] or len(raw_content)),
                     "sha256": str(r["sha256"] or ""),
                     "status": str(r["status"] or "active"),
-                    "content_b64": base64.b64encode(bytes(raw_content)).decode("ascii"),
+                    "stored_remote": stored_remote,
+                    "content_b64": base64.b64encode(raw_content).decode("ascii"),
                     "created_at": r["created_at"],
                     "updated_at": r["updated_at"],
                 }
@@ -286,6 +311,12 @@ def export_package(conn, *, client_id: int | None = None) -> dict[str, Any]:
                     "is_error": 1 if ev.get("is_error") else 0,
                 }
             )
+    # Stored and synthesized rows overlap. Without this, every restart re-imports
+    # the whole log on top of itself and the backup keeps growing.
+    unique_activity: dict[tuple, dict[str, Any]] = {}
+    for ev in activity:
+        unique_activity.setdefault(_activity_key(ev, ev.get("client_id")), ev)
+    activity = list(unique_activity.values())
 
     # Content-log rows for convenience (same as Logs CSV columns)
     logs_rows = []
@@ -814,13 +845,14 @@ def apply_import(
                 continue
             file_ref = str(item.get("file_ref") or "").strip()
             encoded = str(item.get("content_b64") or "").strip()
-            if not file_ref or not encoded:
+            stored_remote = bool(item.get("stored_remote"))
+            if not file_ref or not (encoded or stored_remote):
                 continue
             try:
                 raw_pdf = base64.b64decode(encoded)
             except (ValueError, TypeError):
                 continue
-            if not raw_pdf:
+            if not raw_pdf and not stored_remote:
                 continue
             existing_file = conn.execute(
                 "SELECT id FROM client_strategy_files WHERE client_id = ? AND file_ref = ?",
@@ -832,15 +864,17 @@ def apply_import(
                 """
                 INSERT INTO client_strategy_files (
                     client_id, file_ref, filename, mime_type, byte_size,
-                    sha256, status, content, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    sha256, status, content, stored_remote, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(client_id, file_ref) DO UPDATE SET
                     filename = excluded.filename,
                     mime_type = excluded.mime_type,
                     byte_size = excluded.byte_size,
                     sha256 = excluded.sha256,
                     status = excluded.status,
-                    content = excluded.content,
+                    content = CASE WHEN length(excluded.content) > 0
+                                   THEN excluded.content ELSE content END,
+                    stored_remote = MAX(stored_remote, excluded.stored_remote),
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -852,6 +886,7 @@ def apply_import(
                     str(item.get("sha256") or ""),
                     str(item.get("status") or "active"),
                     bytes(raw_pdf),
+                    1 if stored_remote else 0,
                     str(item.get("created_at") or now),
                     str(item.get("updated_at") or now),
                 ),
@@ -1288,10 +1323,21 @@ def apply_import(
 
     ensure_activity_table(conn)
     if data.get("activity_events"):
+        known_activity = {
+            _activity_key(dict(row), row["client_id"])
+            for row in conn.execute(
+                "SELECT client_id, occurred_at, activity_type, status, title, details "
+                "FROM dashboard_activity_events"
+            ).fetchall()
+        }
         for ev in data.get("activity_events") or []:
             live_client = None
             if ev.get("client_id") is not None:
                 live_client = pkg_client_to_live.get(int(ev["client_id"]))
+            key = _activity_key(ev, live_client)
+            if key in known_activity:
+                continue
+            known_activity.add(key)
             record_activity(
                 conn,
                 client_id=live_client,

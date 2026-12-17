@@ -8,11 +8,10 @@ export default function MetaConnectFlow({
   pageIndex,
   setPageIndex,
   busy,
-  sameTabUrl,
+  popupBlocked,
   highlightConnect,
   onStart,
   onSameTab,
-  onSameTabHref,
   onConfirm,
   onCancel,
   onRecheck,
@@ -210,9 +209,8 @@ export default function MetaConnectFlow({
           </button>
         )}
       </div>
-      {sameTabUrl || onSameTabHref ? (
+      {popupBlocked ? (
         <div className="banner">
-          <p>Pop-up geblokkeerd? Ga verder in dit tabblad.</p>
           <button className="secondary" type="button" onClick={onSameTab}>
             Doorgaan in dit tabblad
           </button>

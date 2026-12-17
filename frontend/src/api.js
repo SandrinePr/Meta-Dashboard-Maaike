@@ -26,11 +26,31 @@ export function storedAuthHeader() {
   }
 }
 
-export async function api(path, { method = "GET", body, raw = false } = {}) {
+// A restart of HAMSTER takes about 10 to 15 seconds.
+const READ_RETRY_DELAYS = [1500, 3000, 5000, 8000];
+
+/** Reads are repeated while HAMSTER restarts. Actions are sent exactly once. */
+export async function api(path, options = {}) {
+  const { retry = true, ...request } = options;
+  const mayRepeat = retry && (request.method || "GET") === "GET";
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await requestOnce(path, request);
+    } catch (exc) {
+      const restarting = exc.status === 0 || [502, 503, 504].includes(exc.status);
+      const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+      if (!mayRepeat || !restarting || offline || attempt >= READ_RETRY_DELAYS.length) throw exc;
+      await new Promise((resolve) => setTimeout(resolve, READ_RETRY_DELAYS[attempt]));
+    }
+  }
+}
+
+async function requestOnce(path, { method = "GET", body, raw = false } = {}) {
   const isForm = typeof FormData !== "undefined" && body instanceof FormData;
   const headers = { ...storedAuthHeader() };
   if (!(body === undefined || isForm || raw)) headers["Content-Type"] = "application/json";
   let response;
+  let text;
   try {
     response = await fetch(apiUrl(path), {
       method,
@@ -38,6 +58,8 @@ export async function api(path, { method = "GET", body, raw = false } = {}) {
       headers,
       body: body === undefined ? undefined : isForm || raw ? body : JSON.stringify(body),
     });
+    // The connection can also drop halfway through the answer.
+    text = await response.text();
   } catch (exc) {
     const error = new Error(apiFailureMessage(0, ""));
     error.status = 0;
@@ -45,7 +67,6 @@ export async function api(path, { method = "GET", body, raw = false } = {}) {
     error.cause = exc;
     throw error;
   }
-  const text = await response.text();
   let payload = null;
   if (text) {
     try {

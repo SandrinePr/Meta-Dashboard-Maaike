@@ -3,6 +3,8 @@
 export const META_LINKING_LABEL = "Bezig met koppelen…";
 export const META_CHECKING_LABEL = "Koppeling controleren…";
 export const META_ABORTED_LABEL = "Koppeling afgebroken";
+export const META_POPUP_BLOCKED =
+  "Je browser blokkeerde het venster van Meta. Sta pop-ups toe voor HAMSTER, of ga hieronder verder in dit tabblad.";
 
 /**
  * Decide which status banner to show for the current Meta attempt.

@@ -56,7 +56,8 @@ def test_put_and_get_github(monkeypatch: pytest.MonkeyPatch) -> None:
         if method == "get":
             return _Resp(404)
         assert method == "put"
-        body = kwargs.get("json") or {}
+        body = json.loads(kwargs["data"])
+        assert base64.b64decode(body["content"]) == payload
         assert body.get("content")
         assert "sha" not in body  # create path
         return _Resp(201, {"content": {"sha": "abc"}})

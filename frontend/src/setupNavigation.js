@@ -24,3 +24,18 @@ export function setupStepAfterClick({
   }
   return { step: next, error: "" };
 }
+
+/** Where to reopen a client: the first required step that is not finished yet. */
+export function firstOpenSetupStep({
+  nameOk,
+  websiteOk,
+  metaConnected,
+  pdfAvailable,
+  reviewReady,
+  finished = false,
+}) {
+  if (!nameOk || !websiteOk || !metaConnected) return 1;
+  if (!pdfAvailable) return 2;
+  if (!reviewReady && !finished) return 3;
+  return 4;
+}

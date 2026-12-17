@@ -26,6 +26,8 @@ import base64
 import hashlib
 import json
 import os
+import re
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -34,6 +36,10 @@ import requests
 from dotenv import load_dotenv
 
 from maaike.config import database_path, project_root
+
+
+# One backup at a time: two parallel exports would double the memory use.
+_PUSH_LOCK = threading.Lock()
 
 
 def _data_transfer():
@@ -139,13 +145,31 @@ def content_fingerprint(payload: bytes) -> str:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return hashlib.sha256(payload).hexdigest()
     if isinstance(data, dict):
-        data = dict(data)
-        data.pop("exported_at", None)
-        data.pop("saved_at", None)
-        data.pop("revision", None)
-        stable = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        return hashlib.sha256(stable).hexdigest()
+        return package_fingerprint(data)
     return hashlib.sha256(payload).hexdigest()
+
+
+def package_fingerprint(data: dict[str, Any]) -> str:
+    """Hash row by row, so a large package never needs a second full copy in memory."""
+    digest = hashlib.sha256()
+
+    def add(value: Any) -> None:
+        text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        digest.update(text.encode("utf-8"))
+        digest.update(b"\n")
+
+    for key in sorted(data):
+        if key in {"exported_at", "saved_at", "revision"}:
+            continue
+        add(key)
+        value = data[key]
+        if isinstance(value, list):
+            add(len(value))
+            for item in value:
+                add(item)
+        else:
+            add(value)
+    return digest.hexdigest()
 
 
 def _put_http(url: str, payload: bytes) -> dict[str, Any]:
@@ -211,15 +235,18 @@ def _put_github(url: str, payload: bytes) -> dict[str, Any]:
             "body_preview": (existing.text or "")[:240],
             "phase": "get_sha",
         }
-    body: dict[str, Any] = {
+    fields: dict[str, Any] = {
         "message": "HAMSTER persist: update maaike backup (no secrets)",
-        "content": base64.b64encode(payload).decode("ascii"),
         "branch": "main",
     }
     if sha:
-        body["sha"] = sha
+        fields["sha"] = sha
+    # Base64 needs no JSON escaping; joining bytes avoids two extra copies of the file.
+    body = b"".join(
+        [json.dumps(fields).encode("utf-8")[:-1], b', "content": "', base64.b64encode(payload), b'"}']
+    )
     try:
-        response = requests.put(api_url, headers=headers, json=body, timeout=120)
+        response = requests.put(api_url, headers=headers, data=body, timeout=120)
     except requests.RequestException as exc:
         return {"ok": False, "reason": "network_error", "error": exc.__class__.__name__}
     if response.status_code not in {200, 201}:
@@ -230,7 +257,76 @@ def _put_github(url: str, payload: bytes) -> dict[str, Any]:
             "body_preview": (response.text or "")[:240],
             "phase": "put",
         }
-    return {"ok": True, "http_status": response.status_code, "provider": "github"}
+    try:
+        new_sha = str(((response.json() or {}).get("content") or {}).get("sha") or "")
+    except (ValueError, AttributeError):
+        new_sha = ""
+    return {"ok": True, "http_status": response.status_code, "provider": "github", "sha": new_sha}
+
+
+def _github_file_sha(url: str) -> str:
+    """Version of the remote file without downloading it. Empty when unknown."""
+    try:
+        response = requests.get(
+            _github_contents_url(url),
+            headers=_headers(for_github=True),
+            params={"ref": "main"},
+            timeout=60,
+        )
+        if response.status_code != 200:
+            return ""
+        return str((response.json() or {}).get("sha") or "")
+    except (requests.RequestException, ValueError, AttributeError):
+        return ""
+
+
+def _strategy_pdf_url(backup_url: str, file_ref: str) -> str:
+    if not re.fullmatch(r"spdf_[0-9a-f]{24}", file_ref):
+        raise ValueError("Ongeldige PDF-verwijzing.")
+    return f"{backup_url.split('?')[0].rpartition('/')[0]}/strategy-pdfs/{file_ref}.pdf"
+
+
+def _store_strategy_pdfs(conn, backup_url: str) -> list[str]:
+    """Upload each PDF once. Returns references whose own file could not be stored."""
+    from maaike.strategy_files import ensure_strategy_file_table, local_pdf_bytes
+
+    ensure_strategy_file_table(conn)
+    failed: list[str] = []
+    rows = conn.execute(
+        "SELECT client_id, file_ref FROM client_strategy_files WHERE stored_remote = 0"
+    ).fetchall()
+    for client_id, file_ref in [(int(row["client_id"]), str(row["file_ref"])) for row in rows]:
+        content = local_pdf_bytes(conn, client_id, file_ref)
+        if not content:
+            continue  # Nothing left to store; the status asks for a new upload.
+        try:
+            stored = _put_github(_strategy_pdf_url(backup_url, file_ref), content)
+        except ValueError:
+            stored = {"ok": False}
+        if stored.get("ok"):
+            conn.execute(
+                "UPDATE client_strategy_files SET stored_remote = 1 WHERE client_id = ? AND file_ref = ?",
+                (client_id, file_ref),
+            )
+            conn.commit()
+        else:
+            failed.append(file_ref)
+    return failed
+
+
+def download_strategy_pdf(file_ref: str) -> bytes | None:
+    """Read one stored PDF back after a restart."""
+    if not persist_config()["enabled"]:
+        return None
+    try:
+        url = _strategy_pdf_url(os.getenv("MAAIKE_PERSIST_BACKUP_URL", "").strip(), file_ref)
+        headers = {**_headers(for_github=True), "Accept": "application/vnd.github.raw+json"}
+        response = requests.get(
+            _github_contents_url(url), headers=headers, params={"ref": "main"}, timeout=120
+        )
+    except (requests.RequestException, ValueError):
+        return None
+    return response.content if response.status_code == 200 else None
 
 
 def _get_github(url: str) -> dict[str, Any]:
@@ -313,6 +409,11 @@ def _push_allowed() -> bool:
 
 def push_if_changed(conn) -> dict[str, Any]:
     """Export and upload only when content hash differs from last successful push."""
+    with _PUSH_LOCK:
+        return _push_if_changed(conn)
+
+
+def _push_if_changed(conn) -> dict[str, Any]:
     cfg = persist_config()
     if cfg["enabled"] and not _push_allowed():
         return durable_persist_result(
@@ -332,12 +433,18 @@ def push_if_changed(conn) -> dict[str, Any]:
         )
     load_dotenv(override=False)
     url = os.getenv("MAAIKE_PERSIST_BACKUP_URL", "").strip()
-    payload = _data_transfer().export_package_json_bytes(conn)
-    digest = content_fingerprint(payload)
-    state = _load_state()
     provider = cfg.get("provider") or _provider_for_url(url)
+    separate_files = provider == "github"
+    unsaved_files = _store_strategy_pdfs(conn, url) if separate_files else []
+    document = _data_transfer().export_package(conn, separate_files=separate_files)
+    digest = package_fingerprint(document)
+    state = _load_state()
     remote_revision = 0
-    if provider == "github":
+    known_sha = str(state.get("remote_sha") or "")
+    if provider == "github" and known_sha and _github_file_sha(url) == known_sha:
+        # Nobody else wrote since our last read or write: no need to download it again.
+        remote_revision = int(state.get("remote_revision") or 0)
+    elif provider == "github":
         remote = _get_github(url)
         if not remote.get("ok") and remote.get("reason") != "remote_empty":
             return durable_persist_result(
@@ -348,30 +455,33 @@ def push_if_changed(conn) -> dict[str, Any]:
                 }
             )
         if remote.get("ok"):
-            remote_raw = json.dumps(remote["data"], ensure_ascii=False).encode("utf-8")
-            if content_fingerprint(remote_raw) == digest:
+            remote_revision = int(remote["data"].get("revision") or 0)
+            if package_fingerprint(remote["data"]) == digest:
                 state["last_pushed_sha256"] = digest
+                state["remote_sha"] = remote.get("sha") or ""
+                state["remote_revision"] = remote_revision
                 _save_state(state)
                 return durable_persist_result(
                     {"pushed": False, "reason": "unchanged", "sha256": digest, "provider": provider}
                 )
-            remote_revision = int(remote["data"].get("revision") or 0)
+            remote = {}
+            # The remote holds something else, so an earlier identical push no longer counts.
+            state.pop("last_pushed_sha256", None)
     if state.get("last_pushed_sha256") == digest:
         return durable_persist_result(
             {
                 "pushed": False,
                 "reason": "unchanged",
                 "sha256": digest,
-                "bytes": len(payload),
                 "provider": cfg.get("provider"),
             }
         )
-    document = json.loads(payload.decode("utf-8"))
     document["revision"] = remote_revision + 1
     document["saved_at"] = __import__("datetime").datetime.now(
         tz=__import__("datetime").timezone.utc
     ).isoformat()
     payload = json.dumps(document, ensure_ascii=False).encode("utf-8")
+    del document
     if provider == "github":
         result = _put_github(url, payload)
     else:
@@ -386,9 +496,12 @@ def push_if_changed(conn) -> dict[str, Any]:
                 "body_preview": result.get("body_preview"),
                 "sha256": digest,
                 "provider": provider,
+                "unsaved_files": unsaved_files,
             }
         )
     state["last_pushed_sha256"] = digest
+    state["remote_sha"] = result.get("sha") or ""
+    state["remote_revision"] = remote_revision + 1
     state["last_pushed_at"] = __import__("datetime").datetime.now(
         tz=__import__("datetime").timezone.utc
     ).isoformat()
@@ -403,6 +516,7 @@ def push_if_changed(conn) -> dict[str, Any]:
             "bytes": len(payload),
             "http_status": result.get("http_status"),
             "provider": provider,
+            "unsaved_files": unsaved_files,
         }
     )
 
@@ -502,14 +616,15 @@ def restore_from_remote_if_needed(conn) -> dict[str, Any]:
         }
 
     result = transfer.apply_import(conn, data, overwrite=True)
-    digest = content_fingerprint(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    digest = package_fingerprint(data)
     state = _load_state()
     state["last_restored_sha256"] = digest
     state["last_restored_at"] = __import__("datetime").datetime.now(
         tz=__import__("datetime").timezone.utc
     ).isoformat()
-    raw = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
-    state["last_pushed_sha256"] = content_fingerprint(raw)
+    state["last_pushed_sha256"] = digest
+    state["remote_sha"] = fetched.get("sha") or ""
+    state["remote_revision"] = int(data.get("revision") or 0)
     state["provider"] = provider
     _save_state(state)
     return {

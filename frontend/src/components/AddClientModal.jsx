@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api.js";
+import { createClientOnce } from "../clientActions.js";
 
 export default function AddClientModal({ open, onClose, onCreated, onError }) {
   const [name, setName] = useState("");
@@ -22,7 +22,7 @@ export default function AddClientModal({ open, onClose, onCreated, onError }) {
     onError?.("");
     setSaving(true);
     try {
-      const created = await api("/api/clients", { method: "POST", body: { name } });
+      const created = await createClientOnce(name);
       setName("");
       onCreated(created);
       onClose();

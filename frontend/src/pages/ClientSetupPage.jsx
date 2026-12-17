@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, apiUrl } from "../api.js";
 import { planningMonthOptions } from "../planningMonths.js";
-import { setupStepAfterClick } from "../setupNavigation.js";
+import { firstOpenSetupStep, setupStepAfterClick } from "../setupNavigation.js";
 import MetaConnectFlow from "../components/MetaConnectFlow.jsx";
 import { metaForDisplay } from "../metaLoginDisplay.js";
 import { dashboardClientsUrl, notifyMetaOauthResult } from "../oauthBridge.js";
 import { useMetaLogin } from "../useMetaLogin.js";
 import { reconcileConfirmStatus, reconcilePdfStatus } from "../onboardingReconcile.js";
+import { createClientOnce } from "../clientActions.js";
+import { runVerified } from "../verifiedAction.js";
 
 const STEPS = [
   { id: 1, title: "Klantgegevens en accounts", short: "Klant en accounts" },
@@ -247,7 +249,7 @@ function looksLikeWebsite(value) {
 function dutchSaveError(exc) {
   const raw = String(exc?.message || exc || "").trim();
   if (!raw || /failed to fetch|networkerror|load failed/i.test(raw)) {
-    return "De verbinding met HAMSTER lukte niet. Controleer of de lokale server draait en probeer opnieuw.";
+    return "Er kwam geen antwoord van HAMSTER. Probeer het over een ogenblik opnieuw.";
   }
   return raw.length < 280 ? raw : "Opslaan lukte niet. Probeer het opnieuw.";
 }
@@ -328,14 +330,15 @@ export default function ClientSetupPage({
   onOpenFigmaPlanning,
   startOnAccounts = false,
 }) {
-  // Existing clients open on inrichting (prompts/doelen/links/concurrenten), not the name step.
+  // A new client and a Meta return start on step 1. Any other client opens on the first
+  // unfinished step, once its saved data is known (step 0 = still loading).
   const oauthReturn =
     typeof window !== "undefined" &&
     (new URLSearchParams(window.location.search).get("meta") === "choose" ||
       Boolean(new URLSearchParams(window.location.search).get("meta_error")) ||
       new URLSearchParams(window.location.search).get("step") === "2");
   const [step, setStep] = useState(
-    startOnAccounts || oauthReturn || isNew || !client ? 1 : 2,
+    startOnAccounts || oauthReturn || isNew || !(client || oauthClientId) ? 1 : 0,
   );
   const [strategyFocus, setStrategyFocus] = useState("doelgroep:0");
   const [name, setName] = useState(client?.name || "");
@@ -441,7 +444,7 @@ export default function ClientSetupPage({
 
   const {
     busy: loginBusy,
-    sameTabUrl,
+    popupBlocked,
     pageIndex,
     setPageIndex,
     linkPhase,
@@ -584,15 +587,19 @@ export default function ClientSetupPage({
       window.setTimeout(() => nameRef.current?.focus(), 50);
       return;
     }
+    const fail = (exc) => {
+      reportError(exc.message);
+      setStep((current) => current || 1);
+    };
     refreshMeta()
       .then((payload) => {
         const first = payload?.pages?.selectable?.[0];
         if (first) setPageIndex(first.index);
       })
-      .catch((exc) => reportError(exc.message));
+      .catch(fail);
     // Drafts are cleared when activeId changes; preserveDraft keeps in-progress
     // answers across Meta OAuth returns (metaChoice) and sibling reloads.
-    reloadContent(activeId, { preserveDraft: true }).catch((exc) => reportError(exc.message));
+    reloadContent(activeId, { preserveDraft: true }).catch(fail);
   }, [activeId, metaChoice, popupReturn, refreshMeta, reloadContent, reportError, setPageIndex]);
 
   const refreshCanvaConnect = useCallback(() => {
@@ -729,6 +736,10 @@ export default function ClientSetupPage({
   const firstStepsReady =
     nameOk && websiteOk && metaConnected && Boolean(strategy?.strategy_pdf?.available);
   const canFinish = firstStepsReady && figmaConnected;
+  const pdfMissing = Boolean(strategy?.strategy_pdf?.needs_reupload);
+  // Confirmed data only needs its file back; reading the PDF again is not necessary.
+  const pdfReplaceOnly =
+    pdfMissing && Boolean(strategy?.strategy_fields?.proposal_confirmed_at) && !activeProposal;
   const reviewInfo = reviewInfoMessage(incompleteReviewLabels(reviewSource, notApplicable));
 
   function stepStatus(stepId) {
@@ -741,7 +752,7 @@ export default function ClientSetupPage({
     if (stepId === 2) {
       return strategy?.strategy_pdf?.available
         ? { kind: "ready", label: "Klaar" }
-        : { kind: "todo", label: "Nog uploaden" };
+        : { kind: "todo", label: pdfMissing ? "Opnieuw uploaden" : "Nog uploaden" };
     }
     if (stepId === 3) {
       if (activeProposal) return { kind: "review", label: "Controleren" };
@@ -753,6 +764,19 @@ export default function ClientSetupPage({
     }
     return canFinish ? { kind: "ready", label: "Klaar" } : { kind: "todo", label: "Nog afronden" };
   }
+
+  const openStep = firstOpenSetupStep({
+    nameOk,
+    websiteOk,
+    metaConnected,
+    pdfAvailable: Boolean(strategy?.strategy_pdf?.available),
+    reviewReady: stepStatus(3).kind === "ready",
+    finished: !activeProposal && Boolean(strategy?.strategy_fields?.setup_finished_at),
+  });
+  const setupLoaded = Boolean(client && strategy && meta && figma);
+  useEffect(() => {
+    if (step === 0 && setupLoaded) setStep(openStep);
+  }, [step, setupLoaded, openStep]);
 
   function currentDraftPayload() {
     return {
@@ -991,10 +1015,23 @@ export default function ClientSetupPage({
       if (stillThisClient()) setLocalError("");
       try {
         if (id === activeId && stillThisClient()) await flushAutosave().catch(() => {});
-        const payload = await api(`/api/clients/${id}/strategy/website-company`, {
-          method: "POST",
-          body: { website, refresh: Boolean(force), seen_website: seenWebsite },
-        });
+        const before = String(strategyRef.current?.updated_at || "");
+        const { result: payload } = await runVerified(
+          () =>
+            api(`/api/clients/${id}/strategy/website-company`, {
+              method: "POST",
+              body: { website, refresh: Boolean(force), seen_website: seenWebsite },
+            }),
+          async () => {
+            const latest = await api(`/api/clients/${id}/strategy`, { retry: false });
+            const saved = websiteCandidate(latest?.start_answers?.website);
+            const changed = latest?.updated_at && String(latest.updated_at) !== before;
+            return changed && saved && saved.replace(/\/$/, "") === website.replace(/\/$/, "")
+              ? { strategy: latest, note: "" }
+              : null;
+          },
+          { settleMs: 20000 },
+        );
         if (!stillThisClient() || payload?.ignored || payload?.cause === "stale") return payload;
         const next = payload.strategy || {};
         const savedWebsite = String(next.start_answers?.website || website).trim();
@@ -1056,7 +1093,7 @@ export default function ClientSetupPage({
     }
     setBusy("name");
     try {
-      const created = await api("/api/clients", { method: "POST", body: { name: trimmed } });
+      const created = await createClientOnce(trimmed);
       let readNote = "";
       try {
         const read = await readWebsite(created.id, website, { force: true, manageBusy: false });
@@ -1065,6 +1102,8 @@ export default function ClientSetupPage({
         const message = exc.message || dutchSaveError(exc);
         setLocalError(message);
         onError(message);
+        // Keep the typed address, so step 1 does not come back empty.
+        writeStoredDraft(created.id, { start_answers: { website } });
       }
       setClientId(created.id);
       nameDraftRef.current = created.name;
@@ -1165,19 +1204,31 @@ export default function ClientSetupPage({
   }
 
   async function confirmPage() {
-    if (!activeId || pageIndex == null) return;
+    if (!activeId || pageIndex == null || busy) return;
+    const chosen = (meta?.pages?.selectable || []).find((page) => page.index === pageIndex);
     setBusy("confirm");
     setLocalError("");
     try {
-      const payload = await api(`/api/clients/${activeId}/meta/confirm`, {
-        method: "POST",
-        body: { page_index: Number(pageIndex) },
-      });
+      const { result: payload } = await runVerified(
+        () =>
+          api(`/api/clients/${activeId}/meta/confirm`, {
+            method: "POST",
+            body: { page_index: Number(pageIndex) },
+          }),
+        async () => {
+          const latest = await api(`/api/clients/${activeId}/meta`, { retry: false });
+          // The login choice disappears as soon as the link is stored.
+          const stored = latest?.connected && !latest.pages && latest.page_name === chosen?.page_name;
+          return stored ? { message: `Gekoppeld met ${latest.page_name}.` } : null;
+        },
+      );
       await loadClients();
       await refreshMeta();
       setLocalNotice(payload.message || "Gekoppeld.");
       onNotice(payload.message || "Gekoppeld.");
     } catch (exc) {
+      // A restart also drops the pending Meta login; show the state that is really there.
+      await refreshMeta().catch(() => {});
       setLocalError(exc.message);
       onError(exc.message);
     } finally {
@@ -1336,7 +1387,7 @@ export default function ClientSetupPage({
     let sawServer = false;
     while (Date.now() - started < 90000) {
       try {
-        latest = await api(`/api/clients/${clientId}/strategy`);
+        latest = await api(`/api/clients/${clientId}/strategy`, { retry: false });
         sawServer = true;
       } catch (exc) {
         // A restart or a dropped status call is not yet the result of this upload.
@@ -1417,6 +1468,46 @@ export default function ClientSetupPage({
       .catch(() => {});
   }
 
+  function warnWhenPdfIsTemporary(persist) {
+    const localOnly = ["disabled", "local_push_blocked"].includes(persist?.reason);
+    if (!persist || localOnly) return;
+    if (persist.durable && !persist.unsaved_files?.length) return;
+    setLocalError(
+      "De PDF is ontvangen, maar nog niet veilig bewaard. Na een herstart kan het bestand weg zijn. Upload de PDF straks nog een keer. Je gegevens blijven staan.",
+    );
+  }
+
+  /** Put the missing file back. Confirmed data stays as it is and no AI is used. */
+  async function replaceMissingPdf(file) {
+    if (!activeId || !file || pdfLockRef.current) return;
+    pdfLockRef.current = true;
+    const id = activeId;
+    setBusy("import");
+    setLocalError("");
+    try {
+      await flushAutosave().catch(() => {});
+      const body = new FormData();
+      body.append("file", file);
+      const { result: saved } = await runVerified(
+        () => api(`/api/clients/${id}/strategy/pdf`, { method: "POST", body, raw: true }),
+        async () => {
+          const latest = await api(`/api/clients/${id}/strategy`, { retry: false });
+          return latest?.strategy_pdf?.available ? latest : null;
+        },
+        { settleMs: 20000 },
+      );
+      if (String(boundClientRef.current) !== String(id)) return;
+      adoptStrategy(saved);
+      setLocalNotice("De PDF is weer opgeslagen. Je bevestigde gegevens zijn niet gewijzigd.");
+      warnWhenPdfIsTemporary(saved.persist);
+    } catch (exc) {
+      setLocalError(dutchSaveError(exc));
+    } finally {
+      pdfLockRef.current = false;
+      setBusy("");
+    }
+  }
+
   async function previewPdfImport(file) {
     if (!activeId || !file || pdfLockRef.current) return;
     pdfLockRef.current = true;
@@ -1473,6 +1564,14 @@ export default function ClientSetupPage({
         return;
       }
       const stored = await api(`/api/clients/${activeId}/strategy`);
+      const persist = preview?.persist;
+      if (preview?.status === "stored") {
+        adoptStrategy(stored);
+        setPdfPhase("");
+        setLocalNotice("De PDF is weer opgeslagen. Je bevestigde gegevens zijn niet gewijzigd.");
+        warnWhenPdfIsTemporary(persist);
+        return;
+      }
       const already = reconcilePdfStatus(stored, { sha256: digest });
       if (already.kind === "ready" && already.proposal) {
         preview = already.preview || preview;
@@ -1508,6 +1607,7 @@ export default function ClientSetupPage({
       const staged = await stagePdfPreview(activeId, preview);
       const confirmed = staged?.pending_proposal ? staged : await api(`/api/clients/${activeId}/strategy`);
       showPdfConcept(confirmed);
+      warnWhenPdfIsTemporary(persist);
     } catch (exc) {
       if (exc?.uncertain && digest) {
         const polled = await pollPdfStrategy(activeId, digest).catch(() => null);
@@ -1759,6 +1859,21 @@ export default function ClientSetupPage({
     setLocalNotice("Voorstel goedgekeurd. Alleen eerder lege velden zijn bijgewerkt.");
   }
 
+  async function approveOnce(proposal) {
+    const { result } = await runVerified(
+      () =>
+        api(`/api/clients/${activeId}/strategy/proposal/approve`, {
+          method: "POST",
+          body: { proposal },
+        }),
+      async () => {
+        const latest = await api(`/api/clients/${activeId}/strategy`, { retry: false });
+        return reconcileConfirmStatus(latest).kind === "saved" ? latest : null;
+      },
+    );
+    return result;
+  }
+
   async function approveProposal() {
     const proposal = proposalDraft || strategyRef.current?.pending_proposal;
     if (!activeId || !proposal || busy === "proposal") return;
@@ -1767,31 +1882,7 @@ export default function ClientSetupPage({
     setBusy("proposal");
     setLocalError("");
     try {
-      let payload;
-      try {
-        payload = await api(`/api/clients/${activeId}/strategy/proposal/approve`, {
-          method: "POST",
-          body: { proposal },
-        });
-      } catch (exc) {
-        if (!exc.uncertain) throw exc;
-        payload = null;
-        for (let attempt = 0; attempt < 6; attempt += 1) {
-          const latest = await api(`/api/clients/${activeId}/strategy`);
-          const state = reconcileConfirmStatus(latest);
-          if (state.kind === "saved") {
-            payload = latest;
-            break;
-          }
-          if (state.kind === "retry" && attempt === 5) {
-            const error = new Error("De bevestiging is nog niet opgeslagen. Opnieuw proberen is veilig.");
-            error.retrySafe = "confirm";
-            throw error;
-          }
-          await sleep(800);
-        }
-        if (!payload) throw exc;
-      }
+      const payload = await approveOnce(proposal);
       const state = reconcileConfirmStatus(payload);
       if (state.kind === "retry") {
         const error = new Error("De bevestiging is nog niet opgeslagen. Opnieuw proberen is veilig.");
@@ -1896,7 +1987,7 @@ export default function ClientSetupPage({
   }
 
   async function connectFigma() {
-    if (!activeId) return;
+    if (!activeId || busy) return;
     const resolved = resolveFigma(figmaUrl, figmaKey);
     if (!resolved.key) {
       setLocalError("Plak de Figma-URL van het planningbestand.");
@@ -1906,15 +1997,33 @@ export default function ClientSetupPage({
     setLocalError("");
     setFigmaPhase("URL controleren.");
     try {
-      await api(`/api/clients/${activeId}/figma-planning/connection`, {
-        method: "PUT",
-        body: { file_key: resolved.key, file_name: "", source_url: resolved.url },
-      });
+      const readFigma = () => api(`/api/clients/${activeId}/figma-planning`, { retry: false });
+      await runVerified(
+        () =>
+          api(`/api/clients/${activeId}/figma-planning/connection`, {
+            method: "PUT",
+            body: { file_key: resolved.key, file_name: "", source_url: resolved.url },
+          }),
+        async () => {
+          const latest = await readFigma();
+          return latest?.connection?.file_key === resolved.key ? latest : null;
+        },
+      );
+      const syncedBefore = String(figma?.connection?.last_synced_at || "");
       setFigmaPhase("Bestand openen.");
       window.setTimeout(() => {
         setFigmaPhase((current) => (current === "Bestand openen." ? "Inhoud ophalen." : current));
       }, 600);
-      const synced = await api(`/api/clients/${activeId}/figma-planning/sync`, { method: "POST", body: {} });
+      const { result: synced } = await runVerified(
+        () => api(`/api/clients/${activeId}/figma-planning/sync`, { method: "POST", body: {} }),
+        async () => {
+          const latest = await readFigma();
+          const link = latest?.connection;
+          const done = link?.file_key === resolved.key && link.last_synced_at;
+          return done && String(link.last_synced_at) !== syncedBefore ? latest : null;
+        },
+        { settleMs: 30000, waitMs: 90000 },
+      );
       setFigma({ connection: synced.connection, items: synced.items || [] });
       figmaKeyDraftRef.current = resolved.key;
       figmaUrlDraftRef.current = resolved.url || synced.connection?.source_url || "";
@@ -1932,9 +2041,7 @@ export default function ClientSetupPage({
   async function finishSetup() {
     if (!canFinish) {
       setLocalError("Rond eerst de verplichte onderdelen af voordat je afrondt.");
-      if (!nameOk || !websiteOk || !metaConnected) setStep(1);
-      else if (!strategy?.strategy_pdf?.available) setStep(2);
-      else setStep(4);
+      setStep(openStep);
       return;
     }
     setBusy("finish");
@@ -1942,10 +2049,7 @@ export default function ClientSetupPage({
     try {
       await flushAutosave();
       if (activeProposal) {
-        await api(`/api/clients/${activeId}/strategy/proposal/approve`, {
-          method: "POST",
-          body: { proposal: activeProposal },
-        });
+        await approveOnce(activeProposal);
       }
       const strat = (await api(`/api/clients/${activeId}/strategy`)) || strategyRef.current || strategy;
       if (strat) {
@@ -1968,16 +2072,24 @@ export default function ClientSetupPage({
           flags[question.key] = true;
         }
         fields.not_applicable = flags;
-        await api(`/api/clients/${activeId}/strategy`, {
-          method: "PUT",
-          body: {
-            account_info: strat.account_info || {},
-            start_answers,
-            strategy_fields: fields,
-            source_notes: strat.source_notes || [],
-            mark_complete: true,
+        await runVerified(
+          () =>
+            api(`/api/clients/${activeId}/strategy`, {
+              method: "PUT",
+              body: {
+                account_info: strat.account_info || {},
+                start_answers,
+                strategy_fields: fields,
+                source_notes: strat.source_notes || [],
+                mark_complete: true,
+              },
+            }),
+          async () => {
+            const latest = await api(`/api/clients/${activeId}/strategy`, { retry: false });
+            const same = latest?.strategy_fields?.setup_finished_at === fields.setup_finished_at;
+            return same && latest.completed_at ? latest : null;
           },
-        });
+        );
       }
       clearStoredDraft(activeId);
       await loadClients();
@@ -2037,7 +2149,7 @@ export default function ClientSetupPage({
               key={item.id}
               type="button"
               className={`setup-step${step === item.id ? " is-active" : ""}${locked ? " is-locked" : ""}`}
-              disabled={locked || setupLocked}
+              disabled={locked || setupLocked || step === 0}
               onClick={() => goToStep(item.id)}
             >
               <span className="setup-step-num">{item.id}</span>
@@ -2089,6 +2201,12 @@ export default function ClientSetupPage({
       {localNotice && linkPhase !== "linking" ? <p className="banner">{localNotice}</p> : null}
       {localError && linkPhase !== "linking" && linkPhase !== "checking" && !attemptError ? (
         <p className="banner error">{localError}</p>
+      ) : null}
+
+      {step === 0 ? (
+        <p className="muted" role="status">
+          Opgeslagen gegevens laden…
+        </p>
       ) : null}
 
       {step === 1 ? (
@@ -2216,7 +2334,7 @@ export default function ClientSetupPage({
               pageIndex={pageIndex}
               setPageIndex={setPageIndex}
               busy={actionBusy}
-              sameTabUrl={sameTabUrl}
+              popupBlocked={popupBlocked}
               highlightConnect={!meta.connected}
               compact
               linkPhase={linkPhase}
@@ -2230,7 +2348,6 @@ export default function ClientSetupPage({
                 oauthSettledFromProps.current = false;
                 startLogin({ forceSameTab: true });
               }}
-              onSameTabHref={sameTabUrl}
               onConfirm={confirmPage}
               onCancel={cancelLogin}
               onRecheck={recheck}
@@ -2260,11 +2377,17 @@ export default function ClientSetupPage({
               {strategy?.strategy_pdf?.filename ? (
                 <p>
                   Bestand: <strong>{strategy.strategy_pdf.filename}</strong>
-                  {strategy.strategy_pdf.available ? " · opgeslagen" : " · nog niet beschikbaar"}
+                  {strategy.strategy_pdf.available ? " · opgeslagen" : " · bestand ontbreekt"}
                 </p>
               ) : (
                 <p className="hint">Nog geen PDF opgeslagen.</p>
               )}
+              {pdfMissing ? (
+                <p className="banner error" role="alert">
+                  Deze PDF is niet bewaard gebleven. Upload het bestand opnieuw om de inrichting af te ronden.
+                  {pdfReplaceOnly ? " Je bevestigde gegevens blijven precies zoals ze zijn." : ""}
+                </p>
+              ) : null}
               {pdfPhase ? (
                 <div className="stack">
                   <div className="pdf-progress" aria-live="polite">
@@ -2296,7 +2419,11 @@ export default function ClientSetupPage({
               ) : null}
               <div className="row-actions wrap">
                 <label className="secondary file-btn">
-                  {strategy?.strategy_pdf?.available ? "Gegevens vernieuwen" : "PDF uploaden"}
+                  {strategy?.strategy_pdf?.available
+                    ? "Gegevens vernieuwen"
+                    : pdfMissing
+                      ? "PDF opnieuw uploaden"
+                      : "PDF uploaden"}
                   <input
                     type="file"
                     accept="application/pdf,.pdf"
@@ -2304,7 +2431,7 @@ export default function ClientSetupPage({
                     disabled={busy === "import" || setupLocked || !activeId}
                     onChange={(event) => {
                       const file = event.target.files?.[0];
-                      if (file) previewPdfImport(file);
+                      if (file) (pdfReplaceOnly ? replaceMissingPdf : previewPdfImport)(file);
                       event.target.value = "";
                     }}
                   />
@@ -3075,7 +3202,7 @@ export default function ClientSetupPage({
         </section>
       ) : null}
 
-      {step < 4 ? (
+      {step > 0 && step < 4 ? (
         <div className="row-actions setup-nav">
           <button
             className="secondary"

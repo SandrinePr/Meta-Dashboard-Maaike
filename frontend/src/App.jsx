@@ -425,6 +425,7 @@ export default function App() {
       setSetupIsNew(false);
       setPage("client_setup");
     }
+    if (page !== "client_setup") setSetupStartOnAccounts(false);
   }, [page]);
 
   useEffect(() => {
@@ -742,7 +743,10 @@ export default function App() {
             <p className="banner error">{error}</p>
           ) : null}
 
-          {page === "client_setup" && canEdit ? (
+          {page === "client_setup" && !setupIsNew && !clientsLoaded ? (
+            <p className="muted" role="status">Opgeslagen gegevens laden…</p>
+          ) : null}
+          {page === "client_setup" && canEdit && (setupIsNew || clientsLoaded) ? (
             <ClientSetupPage
               key={setupIsNew ? "setup-new" : selected ? `setup-${selected.id}` : "setup-none"}
               client={setupIsNew ? null : selected}

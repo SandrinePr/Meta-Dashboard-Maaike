@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
-import { metaForDisplay } from "./metaLoginDisplay.js";
+import { META_POPUP_BLOCKED, metaForDisplay } from "./metaLoginDisplay.js";
 
 export { metaForDisplay };
 
@@ -18,7 +18,7 @@ export function useMetaLogin({
   onNotice,
 }) {
   const [busy, setBusy] = useState("");
-  const [sameTabUrl, setSameTabUrl] = useState("");
+  const [popupBlocked, setPopupBlocked] = useState(false);
   const [pageIndex, setPageIndex] = useState(null);
   const [linkPhase, setLinkPhase] = useState("idle"); // idle | linking | aborted
   const [attemptError, setAttemptError] = useState("");
@@ -156,9 +156,29 @@ export function useMetaLogin({
     async ({ forceSameTab = false } = {}) => {
       if (!clientId || linkingRef.current) return;
       settledRef.current = false;
-      linkingRef.current = true;
-      setSameTabUrl("");
+      setPopupBlocked(false);
       setAttemptError("");
+      // Open the window during the click itself. After waiting for the server the
+      // browser no longer sees it as the user's own action and blocks it.
+      let popup = null;
+      if (!forceSameTab) {
+        popup = window.open("", "maaike-meta-login", "popup=yes,width=720,height=780");
+        if (!popup || popup.closed) {
+          setPopupBlocked(true);
+          setLinkPhase("idle");
+          onError?.("");
+          onClearMetaError?.();
+          setAttemptError(META_POPUP_BLOCKED);
+          return;
+        }
+        try {
+          popup.document.title = "Meta openen";
+          popup.document.body.textContent = "Even geduld, de login van Meta wordt geopend…";
+        } catch {
+          // Only a waiting text.
+        }
+      }
+      linkingRef.current = true;
       setPageIndex(null);
       setLinkPhase("linking");
       onError?.("");
@@ -185,21 +205,15 @@ export function useMetaLogin({
           window.location.assign(url);
           return;
         }
-        const popup = window.open(url, "maaike-meta-login", "popup=yes,width=720,height=780");
-        if (!popup) {
-          setSameTabUrl(url);
-          setBusy("");
-          setLinkPhase("idle");
-          linkingRef.current = false;
-          setAttemptError(
-            "De browser blokkeerde de pop-up. Gebruik de knop om in dit tabblad verder te gaan.",
-          );
-          return;
+        if (popup.closed) {
+          throw new Error("Het venster van Meta is gesloten voordat je kon inloggen. Probeer het opnieuw.");
         }
+        popup.location.replace(url);
         popupRef.current = popup;
         onNotice?.("Log in bij Meta in het geopende venster. Dit scherm werkt verder als je terugkomt.");
         watchPopup(popup);
       } catch (exc) {
+        popup?.close();
         linkingRef.current = false;
         setBusy("");
         setLinkPhase("idle");
@@ -226,7 +240,7 @@ export function useMetaLogin({
   return {
     busy,
     setBusy,
-    sameTabUrl,
+    popupBlocked,
     pageIndex,
     setPageIndex,
     linkPhase,

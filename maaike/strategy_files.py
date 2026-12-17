@@ -1,9 +1,9 @@
 """Private per-client strategy PDF storage.
 
-Stored inside SQLite (``client_strategy_files``) so ``maaike.data_transfer`` and
-``maaike.persist_remote`` carry the PDF bytes in the private ``hamster-persist``
-backup package across restarts and Render Free deploys without introducing public
-URLs or extra hosting infrastructure.
+The bytes live in SQLite or on local disk, and ``maaike.persist_remote`` copies each
+PDF once to its own file in the private ``hamster-persist`` location. After a
+restart the PDF is read back from there when someone opens it, so the JSON backup
+stays small and a save does not resend every PDF.
 """
 
 from __future__ import annotations
@@ -53,6 +53,55 @@ def ensure_strategy_file_table(conn) -> None:
             ON client_strategy_files(client_id, status, updated_at);
         """
     )
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(client_strategy_files)")}
+    if "stored_remote" not in columns:
+        conn.execute(
+            "ALTER TABLE client_strategy_files ADD COLUMN stored_remote INTEGER NOT NULL DEFAULT 0"
+        )
+
+
+def local_pdf_bytes(conn, client_id: int, file_ref: str) -> bytes | None:
+    """Bytes held by this instance: SQLite first, then disk."""
+    row = conn.execute(
+        "SELECT content FROM client_strategy_files WHERE client_id = ? AND file_ref = ?",
+        (client_id, file_ref),
+    ).fetchone()
+    if row is None:
+        return None
+    content = bytes(row["content"] or b"")
+    if content:
+        return content
+    disk = strategy_pdf_path(client_id, file_ref)
+    return (disk.read_bytes() or None) if disk.is_file() else None
+
+
+def _remote_pdf_bytes(conn, client_id: int, file_ref: str) -> bytes | None:
+    from maaike.persist_remote import download_strategy_pdf
+
+    row = conn.execute(
+        "SELECT sha256, stored_remote FROM client_strategy_files WHERE client_id = ? AND file_ref = ?",
+        (client_id, file_ref),
+    ).fetchone()
+    if row is None or not row["stored_remote"]:
+        return None
+    content = download_strategy_pdf(file_ref)
+    if not content or hashlib.sha256(content).hexdigest() != str(row["sha256"] or ""):
+        return None
+    strategy_pdf_path(client_id, file_ref).write_bytes(content)
+    return content
+
+
+def _pdf_is_available(client_id: int, row) -> bool:
+    """A database row alone is no proof: the bytes must exist here or in the persist location."""
+    if int(row["content_size"] or 0) > 0:
+        return True
+    if strategy_pdf_path(client_id, str(row["file_ref"])).is_file():
+        return True
+    if not row["stored_remote"]:
+        return False
+    from maaike.persist_remote import persist_config
+
+    return bool(persist_config()["enabled"])
 
 
 def strategy_pdf_dir(client_id: int) -> Path:
@@ -178,6 +227,32 @@ def save_strategy_pdf(
     }
 
 
+def attach_strategy_pdf(conn, client_id: int, file_bytes: bytes, *, filename: str) -> dict[str, Any]:
+    """Store the active PDF and its reference. Answers, proposal and confirmation stay as they are."""
+    from maaike.strategy import get_strategy, save_strategy
+
+    stored = save_strategy_pdf(conn, client_id, file_bytes, filename=filename, status="active")
+    current = get_strategy(conn, client_id)
+    fields = dict(current.get("strategy_fields") or {})
+    fields["strategy_pdf_ref"] = stored["file_ref"]
+    fields["last_pdf_meta"] = {
+        "filename": stored["filename"],
+        "source_kind": "strategy_pdf",
+        "file_ref": stored["file_ref"],
+        "byte_size": stored["byte_size"],
+    }
+    save_strategy(
+        conn,
+        client_id,
+        account_info=current.get("account_info"),
+        start_answers=current.get("start_answers"),
+        strategy_fields=fields,
+        source_notes=current.get("source_notes"),
+        mark_complete=False,
+    )
+    return stored
+
+
 def activate_strategy_pdf(
     conn,
     client_id: int,
@@ -268,12 +343,12 @@ def get_strategy_pdf(
         ).fetchone()
     if row is None:
         return None
-    content = bytes(row["content"] or b"")
+    content = bytes(row["content"] or b"") or (
+        local_pdf_bytes(conn, client_id, str(row["file_ref"]))
+        or _remote_pdf_bytes(conn, client_id, str(row["file_ref"]))
+    )
     if not content:
-        disk = strategy_pdf_path(client_id, str(row["file_ref"]))
-        if not disk.is_file():
-            return None
-        content = disk.read_bytes()
+        return None
     return {
         "file_ref": str(row["file_ref"]),
         "filename": _safe_pdf_filename(str(row["filename"] or "strategie.pdf")),
@@ -300,7 +375,8 @@ def resolve_strategy_pdf_status(
     if ref:
         row = conn.execute(
             """
-            SELECT file_ref, filename, mime_type, byte_size, sha256, updated_at
+            SELECT file_ref, filename, mime_type, byte_size, sha256, updated_at,
+                   stored_remote, length(content) AS content_size
             FROM client_strategy_files
             WHERE client_id = ? AND file_ref = ?
             """,
@@ -309,7 +385,8 @@ def resolve_strategy_pdf_status(
     if row is None:
         row = conn.execute(
             """
-            SELECT file_ref, filename, mime_type, byte_size, sha256, updated_at
+            SELECT file_ref, filename, mime_type, byte_size, sha256, updated_at,
+                   stored_remote, length(content) AS content_size
             FROM client_strategy_files
             WHERE client_id = ? AND status = 'active'
             ORDER BY updated_at DESC, id DESC
@@ -318,7 +395,7 @@ def resolve_strategy_pdf_status(
             (client_id,),
         ).fetchone()
 
-    if row is not None:
+    if row is not None and _pdf_is_available(client_id, row):
         filename = _safe_pdf_filename(str(meta.get("filename") or row["filename"] or "strategie.pdf"))
         resolved_ref = str(row["file_ref"])
         return {
@@ -332,7 +409,7 @@ def resolve_strategy_pdf_status(
             "download_url": f"/api/clients/{client_id}/strategy/pdf?disposition=attachment&ref={resolved_ref}",
         }
 
-    legacy_name = str(meta.get("filename") or "").strip()
+    legacy_name = str(meta.get("filename") or (row["filename"] if row is not None else "") or "").strip()
     if legacy_name:
         return {
             "available": False,
