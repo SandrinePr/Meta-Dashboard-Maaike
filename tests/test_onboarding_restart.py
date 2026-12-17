@@ -21,6 +21,7 @@ class FakeGitHub:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
         self.puts: list[str] = []
+        self.cdn: dict[str, bytes] = {}
         self.raw_reads: list[str] = []
         self.refuse = ""
 
@@ -39,11 +40,21 @@ class FakeGitHub:
         return urlparse(url).path.split("/contents/")[-1]
 
     def get(self, url, headers=None, params=None, timeout=None):
+        if "/git/blobs/" in url:
+            wanted = url.rsplit("/", 1)[-1]
+            for data in self.files.values():
+                if hashlib.sha1(data).hexdigest() == wanted:
+                    self.raw_reads.append(wanted)
+                    return self.Response(200, content=data)
+            return self.Response(404)
         name = self._name(url)
+        if url.startswith("https://raw/"):
+            # The CDN behind download_url keeps the first answer for 5 minutes.
+            return self.Response(200, content=self.cdn.setdefault(name, self.files[name]))
         if name not in self.files:
             return self.Response(404)
         data = self.files[name]
-        if "raw" in (headers or {}).get("Accept", "") or url.startswith("https://raw/"):
+        if "raw" in (headers or {}).get("Accept", ""):
             self.raw_reads.append(name)
             return self.Response(200, content=data)
         return self.Response(
@@ -266,6 +277,20 @@ def test_restarts_do_not_multiply_the_activity_log(env) -> None:
             conn.commit()
             push_if_changed(conn)
     assert len(json.loads(github.files["backup.json"])["activity_events"]) == 5
+
+
+def test_two_restarts_within_five_minutes_restore_the_latest_save(env) -> None:
+    _github, boot, _ai = env
+    boot()
+    with _http() as http:
+        http.post("/api/clients", json={"name": "Testklant A"})
+    boot()
+    with _http() as http:
+        http.post("/api/clients", json={"name": "Testklant B"})
+    boot()
+    with _http() as http:
+        names = [c["name"] for c in http.get("/api/clients").json()["clients"]]
+    assert {"Testklant A", "Testklant B"} <= set(names)
 
 
 def test_save_does_not_download_the_backup_again_unless_someone_else_wrote(env) -> None:

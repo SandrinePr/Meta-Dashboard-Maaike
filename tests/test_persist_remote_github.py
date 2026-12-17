@@ -90,14 +90,15 @@ def test_fingerprint_ignores_exported_at() -> None:
     assert content_fingerprint(a) == content_fingerprint(b)
 
 
-def test_get_github_uses_download_url_for_large_files(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_github_reads_large_files_by_sha_not_from_the_cached_url(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MAAIKE_PERSIST_TOKEN", "fake-token")
     url = "https://api.github.com/repos/SandrinePr/hamster-persist/contents/hamster-maaike-backup.json"
     package = {"format": "maaike_export_v1", "clients": [{"id": 1}], "posts": []}
     raw = json.dumps(package).encode("utf-8")
 
     def fake_get(request_url, **kwargs):
-        if "raw.githubusercontent.com" in request_url or "download_url" in str(kwargs):
+        assert "raw.githubusercontent.com" not in request_url
+        if request_url == "https://api.github.com/repos/SandrinePr/hamster-persist/git/blobs/big":
             return _Resp(200, text=raw.decode("utf-8"))
         if request_url.endswith("hamster-maaike-backup.json") or "/contents/" in request_url:
             return _Resp(

@@ -351,17 +351,24 @@ def _get_github(url: str) -> dict[str, Any]:
         return {"ok": False, "reason": "invalid_json"}
     raw: bytes | None = None
     encoded = meta.get("content")
-    # GitHub omits inline base64 content for files > ~1 MiB; use download_url.
+    # GitHub omits inline base64 content for files > ~1 MiB. Read that exact version by
+    # its sha: download_url is cached for 5 minutes and returned an older backup when
+    # HAMSTER restarted twice within that time.
     if isinstance(encoded, str) and encoded.strip() and meta.get("encoding") == "base64":
         try:
             raw = base64.b64decode(encoded)
         except (ValueError, TypeError):
             raw = None
     if raw is None:
-        download_url = meta.get("download_url")
-        if isinstance(download_url, str) and download_url.strip():
+        sha = str(meta.get("sha") or "")
+        if sha:
+            blob_url = f"{api_url.partition('/contents/')[0]}/git/blobs/{sha}"
             try:
-                dl = requests.get(download_url, headers=_headers(for_github=True), timeout=180)
+                dl = requests.get(
+                    blob_url,
+                    headers={**headers, "Accept": "application/vnd.github.raw+json"},
+                    timeout=180,
+                )
             except requests.RequestException as exc:
                 return {"ok": False, "reason": "network_error", "error": exc.__class__.__name__}
             if dl.status_code != 200:
@@ -370,7 +377,7 @@ def _get_github(url: str) -> dict[str, Any]:
                     "reason": "http_error",
                     "http_status": dl.status_code,
                     "body_preview": (dl.text or "")[:240],
-                    "phase": "download_url",
+                    "phase": "download_blob",
                 }
             raw = dl.content
     if raw is None or not raw.strip():
