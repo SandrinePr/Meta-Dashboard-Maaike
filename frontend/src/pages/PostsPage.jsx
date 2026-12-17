@@ -14,7 +14,11 @@ function fitNote(element) {
 function PostThumb({ src, onOpen }) {
   const [failed, setFailed] = useState(false);
   if (!src || failed) {
-    return <span className="post-thumb post-thumb-missing">Voorbeeld niet beschikbaar</span>;
+    return (
+      <span className="post-thumb post-thumb-missing" title="Voorbeeld niet beschikbaar">
+        Geen beeld
+      </span>
+    );
   }
   return (
     <button className="thumb-button" type="button" onClick={onOpen || undefined} disabled={!onOpen}>
@@ -849,7 +853,7 @@ export default function PostsPage({
       ) : filteredPosts.length > 0 ? (
         <>
         <div className="table-wrap posts-table-scroll">
-          <table style={{ "--hook-ch": `${Math.max(28, Math.ceil(filteredPosts.reduce((max, post) => Math.max(max, String(post.hook || post.cells?.Hook || "").trim().length), 0) / 3) + 8)}ch` }}>
+          <table>
             <thead>
               <tr>
                 <th>Kanaal</th>
