@@ -11,7 +11,7 @@ import PlanningenPanel from "./components/PlanningenPanel.jsx";
 import TechAdminPage from "./pages/TechAdminPage.jsx";
 import SocialPostsPage from "./pages/SocialPostsPage.jsx";
 import StartPage from "./pages/StartPage.jsx";
-import StrategyPage from "./pages/StrategyPage.jsx";
+import StrategyPage, { FigmaPlanningPanel } from "./pages/StrategyPage.jsx";
 
 const APP_NAME = "HAMSTER";
 
@@ -156,6 +156,15 @@ function resolveRoute(requestedPage) {
   if (raw === "client_setup" || raw === "klant_inrichten" || raw === "add_client") {
     return {
       page: "client_setup",
+      reportsTab: "reports",
+      settingsTab: "home",
+      techTab: "status",
+      socialTab: "all_posts",
+    };
+  }
+  if (raw === "figma_planning" || raw === "figma") {
+    return {
+      page: "figma_planning",
       reportsTab: "reports",
       settingsTab: "home",
       techTab: "status",
@@ -753,6 +762,10 @@ export default function App() {
               onNotice={setNotice}
               onError={setError}
               onClearMetaError={clearMetaAttemptError}
+              onOpenFigmaPlanning={() => {
+                if (!selected) return;
+                openPage("figma_planning");
+              }}
               onFinished={() => {
                 setSetupIsNew(false);
                 setNotice("Inrichting afgerond. Je kunt gegevens later via Alle klanten → Bewerken aanpassen.");
@@ -809,6 +822,14 @@ export default function App() {
             </div>
           ) : null}
 
+          {page === "figma_planning" && selected ? (
+            <FigmaPlanningPanel
+              key={`figma-${selected.id}`}
+              clientId={selected.id}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          ) : null}
           {page === "strategy" && selected ? (
             <StrategyPage
               key={`strategy-${selected.id}`}

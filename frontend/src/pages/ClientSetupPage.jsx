@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, apiUrl } from "../api.js";
+import { planningMonthOptions } from "../planningMonths.js";
 import { setupStepAfterClick } from "../setupNavigation.js";
 import MetaConnectFlow from "../components/MetaConnectFlow.jsx";
 import { metaForDisplay } from "../metaLoginDisplay.js";
@@ -324,6 +325,7 @@ export default function ClientSetupPage({
   onFinished,
   onFetchPosts,
   onOpenPrompts,
+  onOpenFigmaPlanning,
   startOnAccounts = false,
 }) {
   // Existing clients open on inrichting (prompts/doelen/links/concurrenten), not the name step.
@@ -358,8 +360,6 @@ export default function ClientSetupPage({
   const [nameWarning, setNameWarning] = useState("");
   const [editingGroup, setEditingGroup] = useState("");
   const [figmaPhase, setFigmaPhase] = useState("");
-  const [figmaPages, setFigmaPages] = useState([]);
-  const [figmaPage, setFigmaPage] = useState("");
   const [setupComplete, setSetupComplete] = useState(false);
   const nameChoiceRef = useRef(null);
   const [canvaImportHint, setCanvaImportHint] = useState("");
@@ -514,9 +514,6 @@ export default function ClientSetupPage({
       setComparison(cmp);
 
       const fields = strat.strategy_fields || {};
-      const pages = [...new Set((fig.items || []).map((item) => item.page_name).filter(Boolean))];
-      setFigmaPages(pages);
-      setFigmaPage(String(fields.figma_focus_page || pages[0] || ""));
       const serverCanva = String(fields.canva_strategy_url || fields.canva_url || "").trim();
       const draftCanva = preserveDraft
         ? String(stored?.canvaUrl || canvaDraftRef.current || "").trim()
@@ -1918,15 +1915,6 @@ export default function ClientSetupPage({
         setFigmaPhase((current) => (current === "Bestand openen." ? "Inhoud ophalen." : current));
       }, 600);
       const synced = await api(`/api/clients/${activeId}/figma-planning/sync`, { method: "POST", body: {} });
-      const pages = [...new Set((synced.items || []).map((item) => item.page_name).filter(Boolean))];
-      setFigmaPages(pages);
-      const page = figmaPage && pages.includes(figmaPage) ? figmaPage : pages[0] || "";
-      setFigmaPage(page);
-      if (page) {
-        const nextFields = { ...(strategyRef.current?.strategy_fields || {}), figma_focus_page: page };
-        strategyRef.current = { ...(strategyRef.current || {}), strategy_fields: nextFields };
-        setStrategy(strategyRef.current);
-      }
       setFigma({ connection: synced.connection, items: synced.items || [] });
       figmaKeyDraftRef.current = resolved.key;
       figmaUrlDraftRef.current = resolved.url || synced.connection?.source_url || "";
@@ -3027,6 +3015,10 @@ export default function ClientSetupPage({
             <h4>Figma-koppeling</h4>
             <StatusPill kind={figmaConnected ? "ready" : "todo"} label={figmaConnected ? "Uitgelezen" : "Verplicht"} />
           </div>
+          <p className="hint">
+            Plak de Figma-URL en laat HAMSTER het bestand uitlezen. Je hoeft hier geen maand te kiezen.
+            Op Figma-planning kies je een maand om alleen de kaarten van die maand te zien.
+          </p>
           <label>
             Figma-URL
             <input
@@ -3043,27 +3035,6 @@ export default function ClientSetupPage({
               placeholder="https://www.figma.com/design/…"
             />
           </label>
-          {figmaPages.length ? (
-            <label>
-              Pagina in het bestand
-              <select
-                value={figmaPage}
-                onChange={(event) => {
-                  const page = event.target.value;
-                  setFigmaPage(page);
-                  const nextFields = { ...(strategy?.strategy_fields || {}), figma_focus_page: page };
-                  const next = { ...strategy, strategy_fields: nextFields };
-                  strategyRef.current = next;
-                  setStrategy(next);
-                  markDirtyAndSchedule();
-                }}
-              >
-                {figmaPages.map((page) => (
-                  <option key={page} value={page}>{page}</option>
-                ))}
-              </select>
-            </label>
-          ) : null}
           <div className="row-actions">
             <button className="primary" type="button" disabled={busy === "figma" || !figmaUrl.trim()} onClick={connectFigma}>
               {busy === "figma" ? "Figma ophalen…" : figmaConnected ? "Opnieuw ophalen" : "URL bevestigen en ophalen"}
@@ -3084,7 +3055,19 @@ export default function ClientSetupPage({
               {figma?.connection?.file_name ? `: ${figma.connection.file_name}` : ""}.
             </p>
           ) : null}
+          {figmaConnected ? (
+            <p className="hint">
+              {planningMonthOptions(figma?.items).length
+                ? `Ingelezen maanden: ${planningMonthOptions(figma?.items).map((item) => `${item.label} (${item.count})`).join(", ")}.`
+                : "Er zijn nog geen kaarten op een pagina die exact een maandnaam is."}
+            </p>
+          ) : null}
           <div className="row-actions setup-nav">
+            {figmaConnected && onOpenFigmaPlanning ? (
+              <button className="secondary" type="button" onClick={onOpenFigmaPlanning}>
+                Figma-planning openen
+              </button>
+            ) : null}
             <button className="primary" type="button" disabled={!canFinish || busy === "finish"} onClick={finishSetup}>
               {busy === "finish" ? "Bezig…" : "Inrichting afronden"}
             </button>

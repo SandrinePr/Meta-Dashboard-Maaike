@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, apiUrl } from "../api.js";
+import { planningMonthOptions } from "../planningMonths.js";
 
 const AUTOSAVE_DELAY_MS = 900;
 
@@ -1025,7 +1026,7 @@ function StrategyImportPanel({ clientId, onStaged, onError }) {
   );
 }
 
-function FigmaPlanningPanel({ clientId, onError, onNotice }) {
+export function FigmaPlanningPanel({ clientId, onError, onNotice }) {
   const [overview, setOverview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [fileKey, setFileKey] = useState("ew9PZ6d9NlRsL4ES8fMySO");
@@ -1034,6 +1035,7 @@ function FigmaPlanningPanel({ clientId, onError, onNotice }) {
   const [preview, setPreview] = useState(null);
   const [acceptKindMismatch, setAcceptKindMismatch] = useState(false);
   const [postId, setPostId] = useState("");
+  const [monthKey, setMonthKey] = useState("all");
 
   async function reload() {
     const payload = await api(`/api/clients/${clientId}/figma-planning`);
@@ -1049,6 +1051,10 @@ function FigmaPlanningPanel({ clientId, onError, onNotice }) {
 
   const items = overview.items || [];
   const connection = overview.connection || {};
+  const months = planningMonthOptions(items);
+  const visibleItems = monthKey === "all"
+    ? items
+    : items.filter((item) => `${item.period_year}-${String(item.period_month).padStart(2, "0")}` === monthKey);
 
   return (
     <div className="stack">
@@ -1141,6 +1147,19 @@ function FigmaPlanningPanel({ clientId, onError, onNotice }) {
 
       <section className="card stack">
         <h3>Geïmporteerde planningitems</h3>
+        <p className="hint">
+          Een kaart hoort bij een maand wanneer de Figma-pagina exact zo heet, bijvoorbeeld November.
+          Kies een maand om alleen die kaarten te laden. Alle maanden toont alles wat is ingelezen.
+        </p>
+        <label>
+          Maand
+          <select value={months.some((item) => item.key === monthKey) ? monthKey : "all"} onChange={(event) => setMonthKey(event.target.value)}>
+            <option value="all">Alle maanden ({items.length})</option>
+            {months.map((item) => (
+              <option key={item.key} value={item.key}>{item.label} ({item.count})</option>
+            ))}
+          </select>
+        </label>
         <div className="table-wrap">
           <table>
             <thead>
@@ -1156,7 +1175,7 @@ function FigmaPlanningPanel({ clientId, onError, onNotice }) {
               </tr>
             </thead>
             <tbody>
-              {items.map((item) => (
+              {visibleItems.map((item) => (
                 <tr key={item.id}>
                   <td>
                     {item.period_year && item.period_month
@@ -1202,6 +1221,7 @@ function FigmaPlanningPanel({ clientId, onError, onNotice }) {
           </table>
         </div>
         {!items.length ? <p className="hint">Nog geen planningitems voor deze klant.</p> : null}
+        {items.length && !visibleItems.length ? <p className="hint">Geen kaarten in deze maand.</p> : null}
       </section>
 
       {selectedItemId ? (
