@@ -579,6 +579,25 @@ def load_page_secret(conn: sqlite3.Connection, client_id: int) -> tuple[str, str
     return page_id, ig_user_id, page_token
 
 
+def load_user_access_token(conn: sqlite3.Connection, client_id: int) -> str | None:
+    """Stored user token, when it differs from the page token. Never log the value."""
+    row = conn.execute(
+        """
+        SELECT user_access_token, page_access_token
+        FROM client_meta_secrets
+        WHERE client_id = ?
+        """,
+        (client_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    user_token = str(row["user_access_token"] or "").strip()
+    page_token = str(row["page_access_token"] or "").strip()
+    if not user_token or user_token == page_token:
+        return None
+    return user_token
+
+
 def mark_link_rechecked(
     conn: sqlite3.Connection,
     client_id: int,

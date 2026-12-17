@@ -10,6 +10,7 @@ Seed pack ``maaike/seed/hamster_thumbs.tar.gz`` restores covers after Free wipes
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
@@ -27,7 +28,7 @@ Image.MAX_IMAGE_PIXELS = 8_000_000
 
 from maaike.config import project_root
 from maaike.feed import parse_media_urls
-from maaike.repository import load_page_secret
+from maaike.repository import load_page_secret, load_user_access_token
 
 logger = logging.getLogger(__name__)
 
@@ -471,8 +472,9 @@ def _graph_media_node(session, version: str, external_id: str, page_token: str, 
 def _account_media_index(session, version: str, ig_user_id: str, page_token: str) -> dict[str, list[str]]:
     """Image URLs keyed by media id, from the same account list that imports posts."""
     now = time.monotonic()
+    cache_key = f"{ig_user_id}:{hashlib.sha256(page_token.encode()).hexdigest()[:12]}"
     with _media_index_lock:
-        cached = _media_index.get(ig_user_id)
+        cached = _media_index.get(cache_key)
         if cached and cached[0] > now:
             return cached[1]
         index: dict[str, list[str]] = {}
@@ -482,6 +484,7 @@ def _account_media_index(session, version: str, ig_user_id: str, page_token: str
             "limit": "50",
             "access_token": page_token,
         }
+        failed = False
         for _ in range(10):
             response = session.get(url, params=params, timeout=_DOWNLOAD_TIMEOUT)
             try:
@@ -494,6 +497,7 @@ def _account_media_index(session, version: str, ig_user_id: str, page_token: str
                     response.status_code,
                     _graph_error_code(payload),
                 )
+                failed = True
                 break
             items = payload.get("data")
             if isinstance(items, list):
@@ -507,7 +511,8 @@ def _account_media_index(session, version: str, ig_user_id: str, page_token: str
                 break
             url = next_url
             params = None
-        _media_index[ig_user_id] = (time.monotonic() + _MEDIA_INDEX_SECONDS, index)
+        if index and not failed:
+            _media_index[cache_key] = (time.monotonic() + _MEDIA_INDEX_SECONDS, index)
         return index
 
 
@@ -645,6 +650,17 @@ def ensure_cover_file(conn, client_id: int, post_id: int) -> Path | None:
                     discovery_username=_discovery_username(row),
                     permalink=permalink,
                 )
+                if not refreshed:
+                    user_token = load_user_access_token(conn, client_id)
+                    if user_token:
+                        refreshed = refresh_image_urls_via_graph(
+                            platform=platform,
+                            external_id=external_id,
+                            page_token=user_token,
+                            host_ig_user_id=ig_id,
+                            discovery_username=_discovery_username(row),
+                            permalink=permalink,
+                        )
                 for url in refreshed:
                     content = download_image_bytes(url, session=session)
                     if content:
