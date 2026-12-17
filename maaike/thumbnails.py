@@ -357,6 +357,7 @@ def refresh_image_urls_via_graph(
     page_token: str,
     host_ig_user_id: str | None = None,
     discovery_username: str | None = None,
+    permalink: str | None = None,
 ) -> list[str]:
     """Return fresh image URLs for cover + carousel slides via Graph."""
     if not external_id or not page_token:
@@ -368,7 +369,14 @@ def refresh_image_urls_via_graph(
 
     try:
         if plat == "instagram":
-            found = _instagram_cover_urls(session, version, external_id, page_token)
+            found = _instagram_cover_urls(
+                session,
+                version,
+                external_id,
+                page_token,
+                ig_user_id=host_ig_user_id,
+                permalink=permalink,
+            )
             if not found and host_ig_user_id and discovery_username:
                 found = refresh_image_urls_via_discovery(
                     host_ig_user_id=host_ig_user_id,
@@ -418,53 +426,137 @@ def refresh_image_urls_via_graph(
     return found[:_MAX_SLIDES]
 
 
+_ACCOUNT_MEDIA_FIELDS = (
+    "id,media_type,media_product_type,media_url,thumbnail_url,children{media_type,media_url}"
+)
+_media_index: dict[str, tuple[float, dict[str, list[str]]]] = {}
+_media_index_lock = threading.Lock()
+_MEDIA_INDEX_SECONDS = 300
+
+
+def _graph_error_code(payload: object) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return ""
+    code = error.get("code")
+    message = str(error.get("message") or "").replace("\n", " ")
+    if "access_token" in message.lower():
+        message = "token omitted"
+    return f"{code} {message[:140]}".strip()
+
+
 def _graph_media_node(session, version: str, external_id: str, page_token: str, fields: str) -> dict | None:
     response = session.get(
         f"https://graph.facebook.com/{version}/{external_id}",
         params={"fields": fields, "access_token": page_token},
         timeout=_DOWNLOAD_TIMEOUT,
     )
-    if response.status_code != 200:
-        logger.warning("Instagram media %s field request failed with status %s", external_id, response.status_code)
-        return None
     try:
         payload = response.json()
     except ValueError:
-        return None
-    if not isinstance(payload, dict) or payload.get("error"):
-        code = payload.get("error", {}).get("code") if isinstance(payload, dict) else None
-        logger.warning("Instagram media %s field request returned error %s", external_id, code)
+        payload = None
+    if response.status_code != 200 or not isinstance(payload, dict) or payload.get("error"):
+        logger.warning(
+            "Instagram media %s field request failed with status %s %s",
+            external_id,
+            response.status_code,
+            _graph_error_code(payload),
+        )
         return None
     return payload
 
 
-def _instagram_cover_urls(session, version: str, external_id: str, page_token: str) -> list[str]:
-    probe = _graph_media_node(session, version, external_id, page_token, "id,media_type,media_product_type")
-    if probe is None:
-        return []
-    media_type = str(probe.get("media_type") or "")
-    product = str(probe.get("media_product_type") or "")
-    detail = _graph_media_node(
-        session,
-        version,
-        external_id,
-        page_token,
-        instagram_cover_fields(media_type, product),
+def _account_media_index(session, version: str, ig_user_id: str, page_token: str) -> dict[str, list[str]]:
+    """Image URLs keyed by media id, from the same account list that imports posts."""
+    now = time.monotonic()
+    with _media_index_lock:
+        cached = _media_index.get(ig_user_id)
+        if cached and cached[0] > now:
+            return cached[1]
+        index: dict[str, list[str]] = {}
+        url = f"https://graph.facebook.com/{version}/{ig_user_id}/media"
+        params: dict[str, str] | None = {
+            "fields": _ACCOUNT_MEDIA_FIELDS,
+            "limit": "50",
+            "access_token": page_token,
+        }
+        for _ in range(10):
+            response = session.get(url, params=params, timeout=_DOWNLOAD_TIMEOUT)
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            if response.status_code != 200 or not isinstance(payload, dict) or payload.get("error"):
+                logger.warning(
+                    "Instagram account media list failed with status %s %s",
+                    response.status_code,
+                    _graph_error_code(payload),
+                )
+                break
+            items = payload.get("data")
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict) or not item.get("id"):
+                        continue
+                    index[str(item["id"])] = _urls_from_ig_media_payload(item)
+            paging = payload.get("paging") if isinstance(payload.get("paging"), dict) else {}
+            next_url = paging.get("next") if isinstance(paging, dict) else None
+            if not isinstance(next_url, str) or not next_url.startswith("https://graph.facebook.com/"):
+                break
+            url = next_url
+            params = None
+        _media_index[ig_user_id] = (time.monotonic() + _MEDIA_INDEX_SECONDS, index)
+        return index
+
+
+def _oembed_thumbnail(session, version: str, permalink: str, page_token: str) -> list[str]:
+    response = session.get(
+        f"https://graph.facebook.com/{version}/instagram_oembed",
+        params={"url": permalink, "omitscript": "true", "access_token": page_token},
+        timeout=_DOWNLOAD_TIMEOUT,
     )
-    found = _urls_from_ig_media_payload(detail) if detail else []
-    if found:
-        return found
-    # A still image sometimes only exposes thumbnail_url.
-    if media_type.upper() not in {"VIDEO", "REELS", "CAROUSEL_ALBUM"} and "REEL" not in product.upper():
-        fallback = _graph_media_node(
+    if response.status_code != 200:
+        return []
+    try:
+        payload = response.json()
+    except ValueError:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    found: list[str] = []
+    _push_url(found, payload.get("thumbnail_url"))
+    return found
+
+
+def _instagram_cover_urls(
+    session,
+    version: str,
+    external_id: str,
+    page_token: str,
+    *,
+    ig_user_id: str | None = None,
+    permalink: str | None = None,
+) -> list[str]:
+    probe = _graph_media_node(session, version, external_id, page_token, "id,media_type,media_product_type")
+    if probe is not None:
+        detail = _graph_media_node(
             session,
             version,
             external_id,
             page_token,
-            "id,media_type,thumbnail_url",
+            instagram_cover_fields(str(probe.get("media_type") or ""), str(probe.get("media_product_type") or "")),
         )
-        if fallback:
-            return _urls_from_ig_media_payload(fallback)
+        found = _urls_from_ig_media_payload(detail) if detail else []
+        if found:
+            return found
+    if ig_user_id:
+        found = _account_media_index(session, version, ig_user_id, page_token).get(str(external_id)) or []
+        if found:
+            return found
+    if permalink and permalink.startswith("https://"):
+        return _oembed_thumbnail(session, version, permalink, page_token)
     return []
 
 
@@ -485,7 +577,7 @@ def _load_post_row(conn, client_id: int, post_id: int) -> Any | None:
     return conn.execute(
         """
         SELECT id, client_id, platform, external_id, content_kind, media_urls,
-               account_name, source_origin
+               account_name, source_origin, permalink
         FROM posts
         WHERE id = ? AND client_id = ?
         """,
@@ -544,12 +636,14 @@ def ensure_cover_file(conn, client_id: int, post_id: int) -> Path | None:
             secret = load_page_secret(conn, client_id)
             if secret is not None:
                 _page_id, ig_id, page_token = secret
+                permalink = str(row["permalink"] or "") if "permalink" in row.keys() else ""
                 refreshed = refresh_image_urls_via_graph(
                     platform=platform,
                     external_id=external_id,
                     page_token=page_token,
                     host_ig_user_id=ig_id,
                     discovery_username=_discovery_username(row),
+                    permalink=permalink,
                 )
                 for url in refreshed:
                     content = download_image_bytes(url, session=session)
@@ -633,12 +727,14 @@ def ensure_slide_file(conn, client_id: int, post_id: int, index: int) -> Path | 
     if secret is None:
         return ensure_cover_file(conn, client_id, post_id) if idx == 0 else None
     _page_id, ig_id, page_token = secret
+    permalink = str(row["permalink"] or "") if "permalink" in row.keys() else ""
     refreshed = refresh_image_urls_via_graph(
         platform=platform,
         external_id=external_id,
         page_token=page_token,
         host_ig_user_id=ig_id,
         discovery_username=_discovery_username(row),
+        permalink=permalink,
     )
     if refreshed:
         try:

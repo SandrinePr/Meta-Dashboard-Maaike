@@ -194,6 +194,33 @@ def test_carousel_refresh_uses_a_child_image() -> None:
     assert "thumbnail_url}" not in session.fields[0]
 
 
+def test_account_media_list_supplies_a_reel_thumbnail_when_the_node_fails() -> None:
+    from maaike.thumbnails import _instagram_cover_urls, _media_index
+
+    _media_index.clear()
+
+    class Session:
+        def get(self, url, params=None, timeout=0):
+            if url.endswith("/1789/media"):
+                return _GraphResponse(
+                    {
+                        "data": [
+                            {
+                                "id": "531",
+                                "media_type": "VIDEO",
+                                "media_product_type": "REELS",
+                                "media_url": "https://cdn.example/reel.mp4",
+                                "thumbnail_url": "https://cdn.example/from-list.jpg",
+                            }
+                        ]
+                    }
+                )
+            return _GraphResponse({"error": {"code": 100, "message": "unsupported"}}, status=400)
+
+    urls = _instagram_cover_urls(Session(), "v21.0", "531", "token", ig_user_id="1789")
+    assert urls == ["https://cdn.example/from-list.jpg"]
+
+
 def test_instagram_cover_fields_match_the_media_type() -> None:
     from maaike.thumbnails import instagram_cover_fields
 

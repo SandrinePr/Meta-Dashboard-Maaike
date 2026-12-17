@@ -730,7 +730,7 @@ def create_app() -> FastAPI:
             _require_client(conn, client_id)
             path = ensure_cover_file(conn, client_id, post_id)
         if path is None:
-            return Response(status_code=404, content=b"", media_type="image/jpeg")
+            return Response(status_code=404, content=b"", media_type="image/jpeg", headers={"Cache-Control": "no-store"})
         return FileResponse(
             path,
             media_type="image/jpeg",
@@ -748,7 +748,7 @@ def create_app() -> FastAPI:
             _require_client(conn, client_id)
             path = ensure_slide_file(conn, client_id, post_id, index)
         if path is None:
-            return Response(status_code=404, content=b"", media_type="image/jpeg")
+            return Response(status_code=404, content=b"", media_type="image/jpeg", headers={"Cache-Control": "no-store"})
         return FileResponse(
             path,
             media_type="image/jpeg",

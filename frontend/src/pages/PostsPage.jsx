@@ -11,6 +11,18 @@ function fitNote(element) {
   element.style.height = `${element.scrollHeight}px`;
 }
 
+function PostThumb({ src, onOpen }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) {
+    return <span className="post-thumb post-thumb-missing">Voorbeeld niet beschikbaar</span>;
+  }
+  return (
+    <button className="thumb-button" type="button" onClick={onOpen || undefined} disabled={!onOpen}>
+      <img className="post-thumb" src={src} alt="" onError={() => setFailed(true)} />
+    </button>
+  );
+}
+
 function NoteFields({ clientId, post }) {
   const feedback = post.latest_feedback || {};
   const cells = post.cells || {};
@@ -506,7 +518,7 @@ export default function PostsPage({
   const unsetText = dutchUnsetLabel(overview.unset_label);
 
   return (
-    <div className="stack posts-page fit-page">
+    <div className="stack posts-page">
       {/* Uitleg bij Alle berichten voor Jet of Mo (punt 18) */}
       <section className="card stack" style={{ gap: "0.65rem" }}>
         <div
@@ -836,7 +848,7 @@ export default function PostsPage({
         </section>
       ) : filteredPosts.length > 0 ? (
         <>
-        <div className="table-wrap fit-scroll">
+        <div className="table-wrap posts-table-scroll">
           <table style={{ "--hook-ch": `${Math.max(28, Math.ceil(filteredPosts.reduce((max, post) => Math.max(max, String(post.hook || post.cells?.Hook || "").trim().length), 0) / 3) + 8)}ch` }}>
             <thead>
               <tr>
@@ -868,11 +880,10 @@ export default function PostsPage({
                     </td>
                     <td>
                       <div className="post-cell">
-                        {post.cover_url ? (
-                          <button className="thumb-button" type="button" onClick={() => setPreviewImage(`${API_URL}${post.cover_url}`)}>
-                            <img className="post-thumb" src={`${API_URL}${post.cover_url}`} alt="" />
-                          </button>
-                        ) : null}
+                        <PostThumb
+                          src={post.cover_url ? `${API_URL}${post.cover_url}` : ""}
+                          onOpen={post.cover_url ? () => setPreviewImage(`${API_URL}${post.cover_url}`) : null}
+                        />
                         <div className="post-copy">
                           <p className="post-caption">{caption}</p>
                           {post.permalink ? (

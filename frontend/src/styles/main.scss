@@ -3294,9 +3294,18 @@ th.col-action {
   max-width: 100%;
 }
 
-.posts-page .table-wrap {
+.posts-page .table-wrap,
+.posts-page .posts-table-scroll {
   width: 100%;
   max-width: 100%;
+  overflow: auto;
+  min-height: 32rem;
+  max-height: calc(100dvh - 9rem);
+}
+
+.posts-page .posts-table-scroll table {
+  width: max-content;
+  min-width: 100%;
 }
 .posts-page .posts-filter-tools {
   margin-left: auto;
@@ -3359,6 +3368,19 @@ th.col-action {
   flex: 0 0 100px;
   object-fit: cover;
   border-radius: 8px;
+}
+
+.posts-page .post-thumb-missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.35rem;
+  box-sizing: border-box;
+  text-align: center;
+  color: $muted;
+  font-size: 0.75rem;
+  line-height: 1.25;
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .posts-page .post-copy {
