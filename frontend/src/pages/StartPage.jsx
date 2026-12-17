@@ -102,6 +102,7 @@ function WeekChart({ weeks, onPick }) {
 
 function TopCard({ post, place }) {
   const rate = interactionPercent(post);
+  const [imageFailed, setImageFailed] = useState(false);
   const stats = [
     ["likes", "Likes", "♥"],
     ["comments", "Reacties", "💬"],
@@ -109,10 +110,15 @@ function TopCard({ post, place }) {
     ["saves", "Bewaringen", "▣"],
     ["views", "Weergaven", "◉"],
   ];
+  const cover = post.cover_url && !imageFailed ? `${API_URL}${post.cover_url}` : "";
   return (
     <article className="overview-top-card">
       <div className="overview-media">
-        {post.cover_url ? <img src={`${API_URL}${post.cover_url}`} alt="" /> : <span>Geen afbeelding</span>}
+        {cover ? (
+          <img src={cover} alt="" onError={() => setImageFailed(true)} />
+        ) : (
+          <span>Voorbeeld niet beschikbaar</span>
+        )}
         <b>#{place}</b>
       </div>
       <div className="overview-card-body">

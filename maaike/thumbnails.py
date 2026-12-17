@@ -335,6 +335,21 @@ def refresh_image_urls_via_discovery(
     return []
 
 
+def instagram_cover_fields(media_type: str, product: str) -> str:
+    """Fields Instagram accepts for this media node.
+
+    One unknown field fails the whole Graph request. Carousels have no
+    thumbnail_url, and images and reels have no children.
+    """
+    kind = (media_type or "").strip().upper()
+    product_name = (product or "").strip().upper()
+    if kind == "CAROUSEL_ALBUM":
+        return "id,media_type,media_product_type,children{media_type,media_url,thumbnail_url}"
+    if kind in {"VIDEO", "REELS"} or product_name == "REELS" or "REEL" in product_name:
+        return "id,media_type,media_product_type,thumbnail_url"
+    return "id,media_type,media_product_type,media_url"
+
+
 def refresh_image_urls_via_graph(
     *,
     platform: str,
@@ -353,19 +368,7 @@ def refresh_image_urls_via_graph(
 
     try:
         if plat == "instagram":
-            fields = (
-                "id,media_type,media_product_type,media_url,thumbnail_url,"
-                "children{media_type,media_url,thumbnail_url}"
-            )
-            response = session.get(
-                f"https://graph.facebook.com/{version}/{external_id}",
-                params={"fields": fields, "access_token": page_token},
-                timeout=_DOWNLOAD_TIMEOUT,
-            )
-            if response.status_code == 200:
-                payload = response.json()
-                if isinstance(payload, dict) and not payload.get("error"):
-                    found = _urls_from_ig_media_payload(payload)
+            found = _instagram_cover_urls(session, version, external_id, page_token)
             if not found and host_ig_user_id and discovery_username:
                 found = refresh_image_urls_via_discovery(
                     host_ig_user_id=host_ig_user_id,
@@ -413,6 +416,56 @@ def refresh_image_urls_via_graph(
     except requests.RequestException:
         return []
     return found[:_MAX_SLIDES]
+
+
+def _graph_media_node(session, version: str, external_id: str, page_token: str, fields: str) -> dict | None:
+    response = session.get(
+        f"https://graph.facebook.com/{version}/{external_id}",
+        params={"fields": fields, "access_token": page_token},
+        timeout=_DOWNLOAD_TIMEOUT,
+    )
+    if response.status_code != 200:
+        logger.warning("Instagram media %s field request failed with status %s", external_id, response.status_code)
+        return None
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or payload.get("error"):
+        code = payload.get("error", {}).get("code") if isinstance(payload, dict) else None
+        logger.warning("Instagram media %s field request returned error %s", external_id, code)
+        return None
+    return payload
+
+
+def _instagram_cover_urls(session, version: str, external_id: str, page_token: str) -> list[str]:
+    probe = _graph_media_node(session, version, external_id, page_token, "id,media_type,media_product_type")
+    if probe is None:
+        return []
+    media_type = str(probe.get("media_type") or "")
+    product = str(probe.get("media_product_type") or "")
+    detail = _graph_media_node(
+        session,
+        version,
+        external_id,
+        page_token,
+        instagram_cover_fields(media_type, product),
+    )
+    found = _urls_from_ig_media_payload(detail) if detail else []
+    if found:
+        return found
+    # A still image sometimes only exposes thumbnail_url.
+    if media_type.upper() not in {"VIDEO", "REELS", "CAROUSEL_ALBUM"} and "REEL" not in product.upper():
+        fallback = _graph_media_node(
+            session,
+            version,
+            external_id,
+            page_token,
+            "id,media_type,thumbnail_url",
+        )
+        if fallback:
+            return _urls_from_ig_media_payload(fallback)
+    return []
 
 
 def _persist_refreshed_media_urls(conn, post_id: int, urls: list[str]) -> None:

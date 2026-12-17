@@ -128,6 +128,88 @@ def test_small_jpeg_is_kept() -> None:
     assert got == payload
 
 
+class _GraphResponse:
+    def __init__(self, payload: dict, status: int = 200) -> None:
+        self.status_code = status
+        self._payload = payload
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class _GraphSession:
+    def __init__(self, answers: dict[str, dict]) -> None:
+        self.answers = answers
+        self.fields: list[str] = []
+
+    def get(self, url: str, params: dict, timeout: int):
+        fields = params["fields"]
+        self.fields.append(fields)
+        payload = self.answers.get(fields)
+        if payload is None:
+            return _GraphResponse({"error": {"code": 100}}, status=400)
+        return _GraphResponse(payload)
+
+
+def test_reel_refresh_asks_for_the_thumbnail_only() -> None:
+    from maaike.thumbnails import _instagram_cover_urls
+
+    session = _GraphSession(
+        {
+            "id,media_type,media_product_type": {"id": "531", "media_type": "VIDEO", "media_product_type": "REELS"},
+            "id,media_type,media_product_type,thumbnail_url": {
+                "media_type": "VIDEO",
+                "media_product_type": "REELS",
+                "thumbnail_url": "https://cdn.example/reel-thumb.jpg",
+                "media_url": "https://cdn.example/reel.mp4",
+            },
+        }
+    )
+    urls = _instagram_cover_urls(session, "v21.0", "531", "token")
+    assert urls == ["https://cdn.example/reel-thumb.jpg"]
+    assert all("children" not in fields for fields in session.fields)
+
+
+def test_carousel_refresh_uses_a_child_image() -> None:
+    from maaike.thumbnails import _instagram_cover_urls
+
+    fields = "id,media_type,media_product_type,children{media_type,media_url,thumbnail_url}"
+    session = _GraphSession(
+        {
+            "id,media_type,media_product_type": {"id": "529", "media_type": "CAROUSEL_ALBUM", "media_product_type": "FEED"},
+            fields: {
+                "media_type": "CAROUSEL_ALBUM",
+                "children": {
+                    "data": [
+                        {"media_type": "VIDEO", "thumbnail_url": "https://cdn.example/slide-video.jpg"},
+                        {"media_type": "IMAGE", "media_url": "https://cdn.example/slide.jpg"},
+                    ]
+                },
+            },
+        }
+    )
+    urls = _instagram_cover_urls(session, "v21.0", "529", "token")
+    assert urls[0] == "https://cdn.example/slide-video.jpg"
+    assert "https://cdn.example/slide.jpg" in urls
+    assert "thumbnail_url}" not in session.fields[0]
+
+
+def test_instagram_cover_fields_match_the_media_type() -> None:
+    from maaike.thumbnails import instagram_cover_fields
+
+    reel = instagram_cover_fields("VIDEO", "REELS")
+    assert "thumbnail_url" in reel
+    assert "children" not in reel
+    carousel = instagram_cover_fields("CAROUSEL_ALBUM", "FEED")
+    assert "children{" in carousel
+    assert "thumbnail_url}" in carousel
+    assert carousel.startswith("id,media_type,media_product_type,children")
+    image = instagram_cover_fields("IMAGE", "FEED")
+    assert image.endswith("media_url")
+    assert "children" not in image
+    assert "thumbnail_url" not in image
+
+
 def test_save_compressed_jpeg_and_cache_key(tmp_path: Path) -> None:
     from PIL import Image
 
